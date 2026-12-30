@@ -2,7 +2,9 @@
 
 Labrack installs and operates self-hosted apps on Proxmox. [`README.md`](README.md) is the map.
 
-Your issue holds the requirements, and this repository holds the rules and how things work now.
+You are most likely a Sinew worker or reviewer. Sinew is the orchestrator that runs this repository's work from GitHub
+issues, with nobody watching; [how that goes](README.md#how-this-repository-is-worked) is in the README. Your issue holds
+the requirements, and this repository holds the rules and how things work now.
 
 ## Hard rules
 
@@ -11,7 +13,17 @@ Your issue holds the requirements, and this repository holds the rules and how t
   (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `example.com`).
 - Keep `.githooks/pre-push` on for every push. When it refuses one, rewrite the commits it names: a later commit that
   removes the value still publishes it.
-- Labrack changes only what it owns: Proxmox guests with the exact tag `_+labrack`. Live work also stays within its issue's `May change`.
+- Labrack changes only what it owns: Proxmox guests with the exact tag `_+labrack`. Live work also stays
+  within its issue's `May change`.
+
+## The live lab
+
+A Proxmox cluster is there for `Lab` issues to prove their work on while they build it. Create guests, break them and
+rebuild them; a mock doesn't stand in for a check the lab can run.
+
+- `$LABRACK_LAB_DIR/lab.yml` has the nodes, the networks, how to connect and what to do when a node doesn't answer.
+- Other work shares the cluster. Leave every guest without the `_+labrack` tag alone, and other issues' guests too.
+- Put real output that holds lab values in `$LABRACK_WORK_DIR`, and publish evidence with placeholders.
 
 ## Private lab files
 
