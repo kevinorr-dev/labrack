@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Refuse a push whose new commits hold a private lab value.
+
+Scans what each commit new to the remote adds: names, addresses, message, file names and added lines.
+The patterns and matching are .sinew/redact's: text it would change is refused, and so is a push when it
+can't run. The pattern file is LABRACK_REDACT_FILE, else `git config labrack.redactFile`.
+"""
+import os
+import subprocess
+import sys
+
+
+def git(*args, check=True):
+    done = subprocess.run(["git", *args], capture_output=True)
+    if check and done.returncode:
+        sys.exit(f"pre-push: git {args[0]} failed: {done.stderr.decode(errors='replace').strip()}")
+    return done.stdout
+
+
+ROOT = git("rev-parse", "--show-toplevel").decode().strip()
+ENV = dict(os.environ)
+if not ENV.get("LABRACK_REDACT_FILE"):
+    ENV["LABRACK_REDACT_FILE"] = git("config", "--type=path", "labrack.redactFile", check=False).decode().strip()
+
+
+def private(text):
+    done = subprocess.run([os.path.join(ROOT, ".sinew", "redact")], input=text, capture_output=True, env=ENV)
+    if done.returncode:
+        sys.exit(f"pre-push: refused, the scan can't run: {done.stderr.decode(errors='replace').strip()}")
+    return done.stdout != text
+
+
+def added(commit):
+    """The commit's added lines by file, with each file's name as its first line."""
+    diff = git("show", "--format=", "--unified=0", "--text", "--no-renames", "--no-ext-diff", "--no-textconv",
+               "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--diff-merges=first-parent", commit)
+    files, inside = [], False
+    for line in diff.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            files.append([line])
+            inside = False
+        elif line.startswith(b"@@"):
+            inside = True
+        elif inside and line.startswith(b"+"):
+            files[-1].append(line[1:])
+    return files
+
+
+def main():
+    remote, found = sys.argv[1], []
+    private(b"check")  # fails here when the patterns can't be read
+    for line in sys.stdin.read().splitlines():
+        _, local, name, _ = line.split()
+        if not local.strip("0"):
+            continue  # a deletion
+        if private(name.encode()):
+            found.append("a branch or tag name")
+        if git("cat-file", "-t", local).strip() == b"tag" and private(git("cat-file", "-p", local)):
+            found.append("an annotated tag")
+        for commit in git("rev-list", local, "--not", f"--remotes={remote}").decode().split():
+            short = commit[:12]
+            if private(git("show", "-s", "--format=%an%n%ae%n%cn%n%ce%n%B", commit)):
+                found.append(f"{short}: its author, committer or message")
+            for number, lines in enumerate(added(commit), 1):
+                if private(lines[0]):
+                    found.append(f"{short}: the name of changed file {number}")
+                elif private(b"\n".join(lines)):
+                    found.append(f"{short}: {lines[0].decode(errors='replace').rpartition(' b/')[2]}")
+    if found:
+        sys.exit("pre-push: refused, private values in:\n  " + "\n  ".join(found)
+                 + "\nUse a placeholder, and rewrite the commit: a later commit that removes the value still publishes it.")
+
+
+main()
