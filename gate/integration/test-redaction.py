@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 RULES = "# made up\n198\\.51\\.100\\.\\d+\t<lab-ip>\nsecret-node\t<pve-node>\n"
 
 

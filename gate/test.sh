@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Run every gate/test-*.py suite. No lab access and no private values are needed.
+# Run the gate: every unit and integration test, and the proofs in gate/proofs/active. See gate/README.md.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-for suite in gate/test-*.py; do
-  echo "== $suite"
-  python3 "$suite"
-done
+exec python3 "$(dirname "$0")/run.py" "$@"
