@@ -73,6 +73,43 @@ class Update(harness.GuestCase):
         self.assertEqual(self.guest.bundles(), [])
         self.serves("v1.0.0", "before")
 
+    def test_settings_or_secrets_that_no_update_takes(self):
+        """`--check` refuses them as the update itself does, and neither changes a file or a container."""
+        self.ready(secrets={"ui_auth": harness.PASSWORD})
+        self.publish_engine()
+        good = {name: (self.guest.dir() / name).read_text() for name in ("settings.yml", "secrets.yml")}
+        ports = self.guest.ports["default"]
+        self.guest.run("docker", "stop", "labrack-mailpit-default-mailpit-1")  # so that its database stands still
+
+        def refused(name, content, text, *only):
+            (self.guest.dir() / name).write_text(content)
+            state, containers = self.guest.state(), self.guest.containers()
+            for flags in only or (["--app-only"], ["--engine-only"], []):
+                with self.subTest(content, flags=flags):
+                    before = self.guest.tree()
+                    done = self.fails(self.guest.rack("update", *flags, "--check"), text)
+                    self.assertEqual((done.stdout, self.guest.tree(), self.guest.containers()), ("", before, containers))
+                    done = self.fails(self.guest.rack("update", *flags), "failed during preflight", text)
+                    self.assertNotIn("no-colon", done.stdout + done.stderr)
+                    self.assertEqual((self.guest.state(), self.guest.bundles(), self.guest.containers()),
+                                     (state, [], containers))
+            (self.guest.dir() / name).write_text(good[name])
+        for name, content, text in (
+                ("settings.yml", json.dumps(ports | {"http_port": 0}), "settings.yml: http_port must be a port"),
+                ("settings.yml", json.dumps(ports | {"other": 1}), "'other' is not a setting of Mailpit"),
+                ("settings.yml", "http_port: [", "settings.yml: not valid YAML"),
+                ("secrets.yml", '{"ui_auth": "no-colon"}', "secrets.yml: ui_auth must be"),
+                ("secrets.yml", '{"other": "x"}', "'other' is not a secret of Mailpit")):
+            refused(name, content, text)
+        # The new engine is here already, for another instance, and doesn't take what the installed one does.
+        engine = harness.copy_engine(self.guest.engine.with_name("v0.2.0"))
+        manifest = engine / "ansible/roles/email-testing/mailpit/apps/mailpit.yml"
+        manifest.write_text(manifest.read_text().replace("  label:\n", "  title:\n"))
+        refused("settings.yml", json.dumps(ports | {"label": "mine"}), "'label' is not a setting of Mailpit",
+                ["--engine-only"], [])
+        self.guest.run("docker", "start", "labrack-mailpit-default-mailpit-1")
+        self.assertIn("v2.0.0", self.ok(self.guest.rack("update", "--app-only", "--check")))
+
     def test_twice_the_backup_and_images_have_to_fit(self):
         """To the byte, in `--check` and in the update itself, with and without a new engine."""
         layer = 7_000_000

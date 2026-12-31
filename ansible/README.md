@@ -33,7 +33,7 @@ between.) The next command finds one whose process is gone, and brings the insta
 
 | Update stage | What happens | When it fails or is cut off |
 | --- | --- | --- |
-| `preflight` | Look up the releases, check the disk, download the engine and images | Dropped; nothing had changed |
+| `preflight` | Look up the releases, check the settings, secrets and disk, download the engine and images | Dropped; nothing had changed |
 | `backing_up` | Stop the app, write and verify `backups/pre-update-<time>.tar.zst` | The part file is deleted, and the app started again |
 | `applying` | Create the target's containers with restart policy `no` | Backup, version and engine are put back |
 | `verifying` | Start them and check the app's health | The same |
