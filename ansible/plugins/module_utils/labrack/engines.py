@@ -94,26 +94,43 @@ def update_shim(engine):
         print(f"rack: warning: {shim} was not updated from engine {engine.name}: {error}", file=sys.stderr)
 
 
+def require(engine):
+    """Before an operation begins, under the lock on apps/: refuse an engine that prune() has removed meanwhile."""
+    if not (engine / "bin/rack-engine").is_file() or not runtime.is_ready(engine):
+        raise Failure(f"engine {engine.name} is no longer installed: another rack has removed it; try again")
+
+
 def prune():
-    """Remove engines, and then runtimes, that no instance refers to. An unreadable state stops it."""
-    used = set()
-    for file in paths.APPS.glob("*/*/state.json"):
-        found = state.read(file)
-        if found:
-            pending = found.get("pending_operation") or {}
-            if pending and state.is_active(pending):
-                return
-            used |= {found.get("engine_release"), (pending.get("target") or {}).get("engine_release")}
-    engines = [path for path in paths.ENGINES.iterdir() if path.is_dir() and not path.name.startswith(".")]
-    if not used & {path.name for path in engines}:
-        return
-    for path in engines:
-        if path.name not in used:
-            shutil.rmtree(path)
-    runtimes = {runtime.path(path).name for path in engines if path.name in used}
-    for path in paths.RUNTIMES.iterdir():
-        if path.name not in runtimes and not path.name.startswith("."):
-            if path.is_symlink():
-                path.unlink()
-            else:
-                shutil.rmtree(path)
+    """Remove engines, and then runtimes, that no instance refers to. An unreadable state stops it.
+
+    An operation names its engines in state.json before it unpacks or changes anything. Such a claim takes the lock on
+    apps/, so it comes before the states are read here, or after what they don't name is gone.
+    """
+    with state.locked(paths.APPS):
+        used = set()
+        for file in paths.APPS.glob("*/*/state.json"):
+            found = state.read(file)
+            if found:
+                pending = found.get("pending_operation") or {}
+                if pending and state.is_active(pending):
+                    return
+                used |= {found.get("engine_release"), (pending.get("target") or {}).get("engine_release")}
+        engines = [path for path in paths.ENGINES.iterdir() if path.is_dir() and not path.name.startswith(".")]
+        if not used & {path.name for path in engines}:
+            return
+        runtimes = {runtime.path(path).name for path in engines if path.name in used}
+        _remove(paths.ENGINES, [path for path in engines if path.name not in used])
+        with state.locked(paths.RUNTIMES):  # where ensure() puts a finished one
+            _remove(paths.RUNTIMES, [path for path in paths.RUNTIMES.iterdir()
+                                     if path.name not in runtimes and not path.name.startswith(".")])
+
+
+def _remove(directory, unused):
+    """Rename each before deleting it, so that being cut off leaves none that looks whole. The next prune ends that."""
+    for path in unused:
+        if path.is_symlink():
+            path.unlink()
+        else:
+            path.rename(directory / f".unused-{os.getpid()}-{path.name}")
+    for path in directory.glob(".unused-*"):
+        shutil.rmtree(path)

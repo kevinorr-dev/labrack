@@ -2,6 +2,7 @@
 """Two racks and one instance: only one gets it, whatever each had read before."""
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -177,6 +178,71 @@ for line in sys.stdin:
         self.assertEqual(self.guest.operation()["id"], second.operation["id"])
         second.finish()
         self.leaves_nothing_behind()
+
+    def during_prune(self, act):
+        """Prune, with act() in another thread from the moment every state.json has been read. It has to wait."""
+        engines, threads = self.engine_.engines, []
+        read = engines.state.read
+
+        def read_then_act(path):
+            found = read(path)
+            if threading.current_thread() is threading.main_thread() and not threads:
+                threads.append(threading.Thread(target=act))
+                threads[0].start()
+                threads[0].join(1)
+            return found
+        with unittest.mock.patch.object(engines.state, "read", read_then_act):
+            engines.prune()
+        threads[0].join()
+
+    def test_pruning_keeps_the_engine_an_update_has_just_chosen(self):
+        self.ready()
+        self.guest.settings("two")
+        self.ok(self.guest.rack("install", "--app", "mailpit", "--instance", "two"))
+        two = self.engine_.Instance("mailpit", "two")
+        engine = self.guest.engine.with_name("v0.2.0")
+
+        def update():
+            two.begin("update", "preflight")
+            two.mark(target={"engine_release": engine.name})
+            harness.copy_engine(engine)
+        shutil.copytree(self.guest.engine, engine.with_name("v0.0.9"))
+        self.during_prune(update)
+        self.assertEqual(two.operation["target"]["engine_release"], engine.name)
+        self.assertTrue((engine / "bin/rack-engine").exists())
+        self.assertFalse(engine.with_name("v0.0.9").exists())
+        two.finish()
+        self.engine_.engines.prune()
+        self.assertEqual([path.name for path in engine.parent.iterdir()], [self.guest.engine.name])
+
+    def test_an_install_does_not_begin_with_an_engine_that_is_gone(self):
+        """The first instance has moved on to a new engine, and removes the one that a new instance's install runs."""
+        self.ready()
+        first, two, errors = self.instance(), self.engine_.Instance("mailpit", "two"), []
+        harness.copy_engine(self.guest.engine.with_name("v0.2.0"))
+        first.save({**first.state, "engine_release": "v0.2.0"})
+
+        def install():
+            try:
+                two.begin("install", "applying")
+            except self.engine_.Failure as error:
+                errors.append(str(error))
+        self.during_prune(install)
+        self.assertFalse(self.guest.engine.exists())
+        self.assertEqual(len(errors), 1)
+        self.assertIn("engine v0.1.0 is no longer installed", errors[0])
+        self.assertFalse(two.dir.exists())
+
+    def test_pruning_that_was_cut_off_leaves_no_half_engine(self):
+        self.ready()
+        engines, old = self.engine_.engines, self.guest.engine.with_name("v0.0.9")
+        harness.copy_engine(old)
+        with unittest.mock.patch.object(engines.shutil, "rmtree", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            engines.prune()
+        self.assertFalse(old.exists())
+        engines.prune()
+        self.assertEqual(list(old.parent.iterdir()), [self.guest.engine])
 
     def test_two_first_installs(self):
         self.guest.publish("v1.0.0")

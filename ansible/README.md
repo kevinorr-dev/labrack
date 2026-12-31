@@ -27,8 +27,9 @@ runs the playbooks here for each step.
 There are no lock files. A command that changes an instance first writes `pending_operation` to `state.json`: what it
 is, how far it got, and which process it belongs to. It writes only when `state.json` is still what it last read, so of
 two commands that start together one is refused. (While it compares and writes, it holds a kernel lock on the `apps/`
-directory itself.) The next command finds one whose process is gone, and brings the
-instance back before it does anything else. `rack recover` does only that.
+directory itself. What deletes leftovers, old backups and unused engines holds the same lock, so nothing is claimed in
+between.) The next command finds one whose process is gone, and brings the instance back before it does anything else.
+`rack recover` does only that.
 
 | Update stage | What happens | When it fails or is cut off |
 | --- | --- | --- |

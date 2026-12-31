@@ -117,6 +117,7 @@ class Instance:
         paths.APPS.mkdir(parents=True, exist_ok=True)
         with state.locked(paths.APPS):
             self.check_unchanged()
+            engines.require(ENGINE)
             operation["created_instance"] = not self.dir.exists()
             self.dir.mkdir(0o700, parents=True, exist_ok=True)
             try:
