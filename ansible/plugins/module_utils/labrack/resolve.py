@@ -33,7 +33,7 @@ def _pages(url, get):
     for _ in range(PAGES):
         body, headers = get(url)
         yield url, fetch.parse(url, body)
-        following = re.search(r'<([^>]+)>\s*;[^,]*\brel="?next"?', headers.get("Link") or "")
+        following = re.search(r'<([^>]+)>\s*;[^,]*\brel=(?:"next"|next\b)', headers.get("Link") or "")
         if not following:
             return
         url = urljoin(url, following[1])
@@ -116,7 +116,7 @@ class Registry:
         if self.base.startswith("https:") and not realm.startswith("https:"):
             raise Failure(f"{self.base}: asks to sign in at {realm or 'nowhere'}, which is not https")
         query = {key: fields[key] for key in ("service", "scope") if key in fields}
-        url = f"{realm}?{urlencode(query)}"
+        url = f"{realm}{'&' if '?' in realm else '?'}{urlencode(query)}" if query else realm
         try:
             answer = fetch.parse(url, fetch.get(url)[0])
         except urllib.error.HTTPError as error:

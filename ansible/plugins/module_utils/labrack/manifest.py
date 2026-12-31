@@ -160,7 +160,19 @@ def validate(manifest):
         check.text(f"{where}.description", item["description"])
         if item["type"] not in TYPES:
             check.problems.append(f"{where}.type must be one of {', '.join(TYPES)}")
-        else:
+            continue
+        valid = True
+        for bound in ("min", "max"):
+            if bound in item and (item["type"] not in ("integer", "port") or type(item[bound]) is not int):
+                check.problems.append(f"{where}.{bound} must be an integer on an integer or port setting")
+                valid = False
+        if "choices" in item and (not isinstance(item["choices"], list) or not item["choices"]
+                                  or any(type(choice) is not TYPES[item["type"]] for choice in item["choices"])):
+            check.problems.append(f"{where}.choices must list {item['type']} values")
+            valid = False
+        if valid:
+            if "min" in item and "max" in item and item["min"] > item["max"]:
+                check.problems.append(f"{where}.min must not exceed max")
             problem = _setting_problem(item, item["default"])
             check.that(not problem, f"{where}.default {problem}")
     for name, item in check.named("secrets", manifest.get("secrets", {})):

@@ -15,6 +15,7 @@
     dest: "{{ labrack_dir }}/config/ui-auth"
     mode: "0600"
   when: mailpit_secrets.ui_auth is defined
+  no_log: true
 
 - name: Remove a password file that is no longer wanted
   ansible.builtin.file:

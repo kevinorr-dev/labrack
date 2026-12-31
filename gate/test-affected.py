@@ -72,7 +72,12 @@ class Affected(unittest.TestCase):
         self.write(f"{WEB}/apps/wiki.yml", "changed")
         self.commit()
         self.affects(["wiki"], "HEAD~1")
+        self.affects(["wiki"], "HEAD~1..HEAD")
+        self.affects(["wiki"], "HEAD~1..")
+        self.affects(["mailpit"], "HEAD~2..HEAD~1")
         self.affects(["mailpit", "wiki"], "HEAD~2")
+        self.affects(["mailpit", "wiki"], "HEAD~2..HEAD")
+        self.affects(["mailpit", "wiki"], "HEAD~2...HEAD")
         self.affects([], "HEAD", "HEAD")
 
     def test_new_moved_and_odd_files(self):
@@ -88,7 +93,8 @@ class Affected(unittest.TestCase):
         self.affects(["blog", "wiki"])
 
     def test_no_answer_is_a_failure(self):
-        for args in ([], ["no-such-commit"], ["HEAD", "no-such-commit"], ["", "HEAD"], ["--stat"], ["a", "b", "c"]):
+        for args in ([], ["no-such-commit"], ["HEAD", "no-such-commit"], ["", "HEAD"], ["--stat"], ["a", "b", "c"],
+                     ["..HEAD"], ["...HEAD"], ["HEAD~1..HEAD", "HEAD"], ["no-such..HEAD"]):
             done = self.run_it(*args)
             self.assertNotEqual((done.returncode, args), (0, args), done.stdout)
             self.assertEqual(done.stdout, "")

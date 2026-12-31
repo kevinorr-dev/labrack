@@ -228,6 +228,8 @@ class Catalog(harness.unittest.TestCase):
                 ("setting: http_port", "setting: nothing", "ports.http.setting must name a setting of type port"),
                 ("  port: http", "  port: smtp", "health.port must name an http or https port"),
                 ("default: 8025", "default: 70000", "settings.http_port.default must be a port"),
+                ("min: 0", "min: '0'", "settings.max_messages.min must be an integer"),
+                ("min: 0", "min: 10\n    max: 5", "settings.max_messages.min must not exceed max"),
                 ("mail: /data", "mail: data", "volumes.mail is not valid"),
                 ("homepage:", "homepage: [", "not valid YAML")]:
             with self.subTest(text):

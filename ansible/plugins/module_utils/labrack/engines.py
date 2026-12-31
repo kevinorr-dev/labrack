@@ -1,7 +1,9 @@
 """Installed Labrack engines: fetching a release, and removing those no app uses."""
+import ast
 import json
 import os
 import shutil
+import sys
 import tarfile
 
 from . import Failure, fetch, paths, runtime, state
@@ -52,6 +54,42 @@ def install(release, operation_id):
     return final
 
 
+def _shim_constants(path):
+    tree = ast.parse(path.read_text())
+    found = {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
+             if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+             and node.targets[0].id in ("SHIM_VERSION", "SCHEMA_VERSIONS")}
+    return int(found["SHIM_VERSION"]), set(found["SCHEMA_VERSIONS"])
+
+
+def update_shim(engine):
+    """Replace /usr/local/bin/rack when engine's shim is newer and still reads every state the current one does."""
+    shim = paths.PREFIX / "usr/local/bin/rack"
+    theirs = engine / "bin/rack"
+    if not shim.is_file() or paths.ENGINES.resolve() in shim.resolve().parents:
+        return
+    try:
+        cur_version, cur_schemas = _shim_constants(shim)
+        new_version, new_schemas = _shim_constants(theirs)
+        if new_version <= cur_version or not new_schemas >= cur_schemas:
+            return
+        target = shim.resolve()
+        temp = target.with_name(f".{target.name}.{os.getpid()}")
+        try:
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o755)
+            with open(fd, "wb") as file:
+                file.write(theirs.read_bytes())
+                file.flush()
+                os.fchmod(fd, 0o755)
+                os.fsync(fd)
+            os.replace(temp, target)
+            state.sync_dir(target.parent)
+        finally:
+            temp.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, SyntaxError, TypeError) as error:
+        print(f"rack: warning: {shim} was not updated from engine {engine.name}: {error}", file=sys.stderr)
+
+
 def prune():
     """Remove engines, and then runtimes, that no instance refers to. An unreadable state stops it."""
     used = set()
@@ -59,6 +97,8 @@ def prune():
         found = state.read(file)
         if found:
             pending = found.get("pending_operation") or {}
+            if pending and state.is_active(pending):
+                return
             used |= {found.get("engine_release"), (pending.get("target") or {}).get("engine_release")}
     engines = [path for path in paths.ENGINES.iterdir() if path.is_dir() and not path.name.startswith(".")]
     if not used & {path.name for path in engines}:

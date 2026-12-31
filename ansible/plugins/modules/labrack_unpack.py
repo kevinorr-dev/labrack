@@ -1,10 +1,9 @@
 #!/usr/bin/python
 """Unpack a bundle into a new 0700 staging directory, refusing anything a backup would not contain."""
 import os
-import shutil
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.labrack import Failure, bundle
+from ansible.module_utils.labrack import Failure, bundle, place
 
 
 def main():
@@ -14,10 +13,11 @@ def main():
     try:
         if module.params["sha256"] and bundle.digest(path) != module.params["sha256"]:
             raise Failure(f"{path}: SHA-256 is not the one recorded when it was written")
-        shutil.rmtree(dest, ignore_errors=True)
+        if os.path.lexists(dest):
+            place.remove(dest)
         meta = bundle.read(path, dest)
         if meta["app"] != module.params["app"]:
-            shutil.rmtree(dest)
+            place.remove(dest)
             raise Failure(f"{path}: is a backup of {meta['app']}, not {module.params['app']}")
     except (Failure, OSError) as error:
         module.fail_json(msg=str(error))

@@ -2,6 +2,7 @@
 """Print the ID of every app that the changes from one commit to another can affect, one on each line.
 
     gate/affected.py <base> [<head>]        head is HEAD unless it is given
+    gate/affected.py <base>..[<head>]       or <base>...[<head>]
 
 A manifest affects its own app. Any other file of a role affects every app of that role. The engine affects every app:
 bin/, node/, and all of ansible/ outside roles/. Anything else, such as documentation or gate/, affects none. Apps are
@@ -37,11 +38,26 @@ def affected(changed, files):
     return sorted(found)
 
 
+def parse_range(args):
+    if len(args) == 1 and ".." in args[0]:
+        sep = "..." if "..." in args[0] else ".."
+        base, _, head = args[0].partition(sep)
+        if not base:
+            sys.exit(__doc__)
+        head = head or "HEAD"
+        return [f"{base}{sep}{head}"], head
+    if len(args) in (1, 2) and not any(".." in arg for arg in args):
+        base, head = args[0], args[1] if len(args) == 2 else "HEAD"
+        return [base, head], head
+    sys.exit(__doc__)
+
+
 def main():
-    if len(sys.argv) not in (2, 3) or any(arg.startswith("-") or not arg for arg in sys.argv[1:]):
+    args = sys.argv[1:]
+    if not args or any(arg.startswith("-") or not arg for arg in args):
         sys.exit(__doc__)
-    base, head = sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else "HEAD"
-    changed = git("diff", "--name-only", "--no-renames", "-z", base, head, "--")
+    diff_range, head = parse_range(args)
+    changed = git("diff", "--name-only", "--no-renames", "-z", *diff_range, "--")
     files = git("ls-tree", "-r", "-z", "--name-only", "--full-tree", head)
     for app in affected(changed, files):
         print(app)

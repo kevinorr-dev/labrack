@@ -14,7 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from . import Failure
+from . import Failure, place
 
 SCHEMA = 1
 FILES = ("settings.yml", "secrets.yml")
@@ -161,6 +161,8 @@ def _root(name):
 
 def _check_name(name, entries):
     parts = name.split("/")
+    if "\0" in name:
+        raise BundleError(f"{name!r} contains a null byte")
     if name.startswith("/"):
         raise BundleError(f"{name!r} starts with /")
     if ".." in parts:
@@ -178,10 +180,10 @@ def _check_name(name, entries):
 
 def _check_link(name, target, entries):
     """Follow a symlink through the bundle's own entries, and refuse it if any step leaves its tree."""
+    if not target or "\0" in target or target.startswith("/"):
+        raise BundleError(f"{name!r} links to {target!r}, outside the bundle")
     root = _root(name).split("/")
     at, left, hops = name.split("/")[:-1], target.split("/"), 0
-    if target.startswith("/"):
-        raise BundleError(f"{name!r} links to {target!r}, outside the bundle")
     while left:
         part = left.pop(0)
         if part in ("", "."):
@@ -192,9 +194,11 @@ def _check_link(name, target, entries):
         entry = entries.get("/".join(at), {})
         if entry.get("type") == "symlink":
             hops += 1
-            if hops > 40 or entry["target"].startswith("/"):
+            if hops > 40 or not entry["target"] or entry["target"].startswith("/"):
                 raise BundleError(f"{name!r} links to {target!r}, which can't be followed inside the bundle")
             at, left = at[:-1], entry["target"].split("/") + left
+    if at[:len(root)] != root:
+        raise BundleError(f"{name!r} links to {target!r}, outside the bundle")
 
 
 def _no_duplicates(pairs):
@@ -215,7 +219,8 @@ def _check_meta(body, entries):
         found = meta.get("bundle_schema") if isinstance(meta, dict) else None
         raise BundleError(f"{META} has bundle_schema {found!r}; this engine reads {SCHEMA}")
     if any(not isinstance(meta.get(key), str) for key in STRINGS) or not isinstance(meta.get("artifacts"), dict) \
-            or not isinstance(meta.get("app_version"), str | None) or not isinstance(meta.get("mounts"), dict):
+            or not isinstance(meta.get("app_version"), str | None) or not isinstance(meta.get("mounts"), dict) \
+            or any(not isinstance(k, str) or not isinstance(v, str) for k, v in meta["mounts"].items()):
         raise BundleError(f"{META} lacks a field, or has one of the wrong type")
     listed = meta.get("entries")
     if listed != entries:
@@ -225,6 +230,8 @@ def _check_meta(body, entries):
     for name in ("data", *FILES):
         if name not in entries:
             raise BundleError(f"the bundle has no {name}")
+    if {name.split("/")[1] for name in entries if name.startswith("mounts/")} != set(meta["mounts"]):
+        raise BundleError(f"mounts in the archive do not match {META}")
     return meta
 
 
@@ -242,7 +249,8 @@ def read(path, dest=None, free=None):
             free = shutil.disk_usage(dest).free
         return _read(path, dest, free)
     except BaseException:
-        shutil.rmtree(dest, ignore_errors=True)
+        if os.path.lexists(dest):
+            place.remove(dest)
         raise
 
 
@@ -263,6 +271,8 @@ def _read(path, dest, free):
                             raise BundleError(f"{name!r} is a device, pipe or other special file")
                         if name in (*FILES, META) and not member.isreg():
                             raise BundleError(f"{name!r} is not a regular file")
+                        if name == _root(name) and name not in (*FILES, META) and not member.isdir():
+                            raise BundleError(f"{name!r} is not a directory")
                         total += ENTRY_COST + (member.size if member.isreg() else 0)
                         if total > free:
                             raise BundleError(f"the bundle needs more than the {free} bytes free on this disk")
@@ -313,7 +323,7 @@ def _entry(tar, member, entries, dest, later):
             later.append((target, member))
         return {"type": "dir"}
     if member.issym():
-        if member.linkname.startswith("/"):
+        if not member.linkname or "\0" in member.linkname or member.linkname.startswith("/"):
             raise BundleError(f"{name!r} links to {member.linkname!r}, outside the bundle")
         if target:
             os.symlink(member.linkname, target)
@@ -329,6 +339,8 @@ def _entry(tar, member, entries, dest, later):
     sha256, source = hashlib.sha256(), tar.extractfile(member)
     out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600) if target else None
     try:
+        if out is not None and name in FILES:
+            os.fchmod(out, 0o600)
         size = 0
         while chunk := source.read(1 << 20):
             sha256.update(chunk)

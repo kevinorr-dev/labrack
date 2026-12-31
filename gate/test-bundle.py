@@ -29,13 +29,12 @@ class Hostile(Case):
     """Each bundle is well formed and lists its own entries, except for the one thing its test is about."""
 
     def write(self, *extra, meta=None, entries=None, tail=b"", drop=()):
-        members = [("data", tarfile.DIRTYPE, b"", {}), ("settings.yml", tarfile.REGTYPE, b"{}", {}),
-                   ("secrets.yml", tarfile.REGTYPE, b"{}", {}), *extra]
+        defaults = [("data", tarfile.DIRTYPE, b"", {}), ("settings.yml", tarfile.REGTYPE, b"{}", {}),
+                    ("secrets.yml", tarfile.REGTYPE, b"{}", {})]
+        members = [item for item in defaults if item[0] not in drop] + list(extra)
         listed, out = {}, io.BytesIO()
         with tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as tar:
             for name, kind, content, fields in members:
-                if name in drop:
-                    continue
                 info = tarfile.TarInfo(name)
                 info.type, info.size, info.mode = kind, len(content), 0o755 if kind == tarfile.DIRTYPE else 0o644
                 for key, value in fields.items():
@@ -82,8 +81,10 @@ class Hostile(Case):
         self.refuses("starts with /", self.file("//data/evil"))
 
     def test_symlinks_that_escape(self):
-        for target in ("/etc/passwd", "..", "../settings.yml", "x/../../../etc"):
+        for target in ("", "/etc/passwd", "..", "../settings.yml", "x/../../../etc"):
             self.refuses("outside the bundle", self.link("data/a", target))
+        self.refuses("is not a directory", self.link("data", "."), drop=("data",))
+        self.refuses("is not a directory", self.link("mounts/library", "."))
         # Each looks harmless alone: together they climb out of data/.
         self.refuses("outside the bundle", ("data/d", tarfile.DIRTYPE, b"", {}), ("data/d/e", tarfile.DIRTYPE, b"", {}),
                      self.link("data/d/e/up", "../.."), self.link("data/z", "d/e/up/.."))
@@ -99,6 +100,8 @@ class Hostile(Case):
     def test_special_files(self):
         for kind in (tarfile.CHRTYPE, tarfile.BLKTYPE, tarfile.FIFOTYPE):
             self.refuses("special file", ("data/a", kind, b"", {}))
+        self.refuses("is not a directory", self.file("data", b"x"), drop=("data",))
+        self.refuses("is not a directory", self.file("mounts/library", b"x"))
 
     def test_setuid_and_setgid(self):
         for mode in (0o4755, 0o2755):
@@ -136,6 +139,9 @@ class Hostile(Case):
             "data/a": {"type": "file", "size": 1, "sha256": "0" * 64}})
         self.refuses("does not match", entries={"data/missing": {"type": "dir"}})
         self.refuses("bundle_schema", meta={"bundle_schema": 2})
+        self.refuses("bundle_schema", ("data/closed", tarfile.DIRTYPE, b"", {"mode": 0o500}),
+                     self.file("data/closed/a"), meta={"bundle_schema": 2})
+        self.refuses("mounts in the archive", meta={"mounts": {"library": "/srv/notes"}})
         self.refuses("lacks a field", meta={"app": None})
         self.refuses("has no secrets.yml", drop=("secrets.yml",))
         self.refuses("after the end", tail=b"x" * 20480)

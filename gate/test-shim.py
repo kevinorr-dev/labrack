@@ -74,6 +74,9 @@ class Shim(unittest.TestCase):
         self.goes_to("v0.10.0-rc.10:restore b.tar.zst", "restore", "b.tar.zst")
         self.goes_to("v0.10.0-rc.10:--help", "--help")
         self.refuses("no app instance mailpit/default", "remove", "--app", "mailpit")
+        self.state()
+        self.state(app="notes")
+        self.goes_to("v0.10.0-rc.10:prepare", "prepare")
 
     def test_refuses_a_state_it_cannot_trust(self):
         self.state(schema_version=2)

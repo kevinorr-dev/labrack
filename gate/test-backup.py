@@ -73,6 +73,7 @@ class Backup(harness.GuestCase):
         self.serves("v1.0.0", "before")
         self.fails(self.guest.rack("backup", "--output", bundle), "exists already")
         self.fails(self.guest.rack("backup", "--output", directory / "no/where.tar.zst"), "is not a directory")
+        self.fails(self.guest.rack("backup", "--output", self.guest.dir() / "data/inside.tar.zst"), "inside the data")
         self.ok(self.guest.rack("backup", "--output", "named.tar.zst", cwd=directory))
         self.assertEqual(self.subjects(directory / "named.tar.zst"), ["before"])
 
@@ -153,6 +154,9 @@ class Backup(harness.GuestCase):
         self.guest.set("faults", [{"match": "^rm|compose .* (down|rm)", "do": "fail"}])
         self.fails(self.guest.rack("remove", "--purge-data"), "forced failure")
         self.assertTrue((self.guest.dir() / "data/mail/mailpit.db").exists())
+        self.guest.set("faults", [])
+        self.ok(self.guest.rack("backup"))
+        self.assertEqual(self.subjects(self.guest.bundles()[0]), ["before"])
         self.guest.set("faults", [{"match": "^rm|compose .* (down|rm)", "do": "hang"}])
         run = self.guest.start("remove", "--purge-data")
         self.wait_for(lambda: subprocess.run(["grep", "-cE", "^rm|compose .* (down|rm)",

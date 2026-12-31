@@ -120,7 +120,7 @@ class Instance:
     def clean(self):
         for pattern in (".staging-*", ".old-*"):
             for path in self.dir.glob(pattern):
-                shutil.rmtree(path)
+                place.remove(path)
 
     def staging(self):
         return self.dir / f".staging-{self.operation['id']}"
@@ -219,6 +219,12 @@ def settle(inst, allow_failed=False, retry_failed=False):
     say(f"{inst.label}: {operation['kind']} was interrupted during "
         f"{operation.get('failed_stage') or operation['stage']}")
     say(f"{inst.label}: {recover(inst, interrupted=True)}")
+    if not retry_failed and (new_release := (inst.state or {}).get("engine_release")) and new_release != RELEASE:
+        other = paths.ENGINES / new_release / "bin/rack-engine"
+        if not other.is_file():
+            raise Failure(f"{inst.label} belongs to engine {new_release}, which is not installed")
+        sys.stdout.flush()
+        os.execv(other, [str(other), *sys.argv[1:]])
 
 
 def recover(inst, interrupted=False):
@@ -269,7 +275,7 @@ def abandon(inst):
     if down:
         containers.start(down)
     if operation["created_instance"]:
-        shutil.rmtree(inst.dir)
+        place.remove(inst.dir)
         inst.state = None
         return f"{operation['kind']} abandoned, nothing was changed"
     inst.finish(status=operation["prior_status"])
@@ -295,7 +301,8 @@ def roll_back(inst):
     if saved:
         inst.play("restore", "unpack-rollback", **common, labrack_bundle_path=saved["path"],
                   labrack_bundle_sha256=saved["sha256"])
-        variables = inst.variables(ENGINE, inst.state.get("app_version"), inst.state.get("artifacts"), inst.staging())
+        variables = inst.variables(ENGINE, inst.state.get("app_version"), inst.state.get("artifacts"),
+                                   inst.staging()) if redeploy else {}
         inst.play("restore", "rollback", **variables | common)
     else:
         inst.play("restore", "undo", **common)
@@ -453,7 +460,9 @@ def defaults_written(inst):
 def write_bundle(inst, kind, live, mounts=None):
     """Write and verify the bundle at the operation's `part` path. Returns its digest."""
     mounts = mounts or {}
-    made = inst.play("backup", "backup", **inst.variables(ENGINE), labrack_live=live, labrack_mounts=mounts,
+    variables = inst.variables(ENGINE) if live else {
+        "labrack_dir": str(inst.dir), "labrack_role": str(manifests.find(ENGINE, inst.app).parent.parent)}
+    made = inst.play("backup", "backup", **variables, labrack_live=live, labrack_mounts=mounts,
                      labrack_staging=str(inst.staging()), labrack_bundle_path=inst.operation["part"],
                      labrack_bundle_meta=bundle_meta(inst, kind, mounts))["bundle"]
     for warning in made["warnings"]:
@@ -559,6 +568,8 @@ def update(inst, args):
             say(f"{inst.label}: up to date")
             return
         engine = ENGINE
+        inst.operation["target"] = target
+        inst.save()
         if target["engine_release"] != RELEASE:
             engine = engines.install(found["engine"], inst.operation["id"])
         variables = inst.variables(engine, target["app_version"], target["artifacts"])
@@ -569,7 +580,6 @@ def update(inst, args):
         deploy(inst, target, engine)
     say(f"{inst.label}: updated to {current(inst).removeprefix('the app is on ')} with engine "
         f"{inst.state['engine_release']}")
-    prune(inst)
 
 
 def preflight(inst, args, log):
@@ -601,9 +611,12 @@ def commit(inst):
     target = inst.operation["target"]
     engine = paths.ENGINES / target["engine_release"]
     inst.play("update", "commit", engine, **inst.variables(engine, target["app_version"], target["artifacts"]))
+    engines.update_shim(engine)
     inst.finish(**target, status="installed", updated_at=state.now())
     prune_bundles(inst)
-    return f"finished; {current(inst)}"
+    result = f"finished; {current(inst)}"
+    prune(inst)
+    return result
 
 
 def prune(inst):
@@ -637,6 +650,9 @@ def backup(inst, args):
             raise Failure(f"{path} exists already")
     if args.output and not final.parent.is_dir():
         raise Failure(f"{final.parent} is not a directory")
+    for tree in (inst.data, *(map(Path, external.values()) if args.include_mounts else ())):
+        if tree.exists() and (tree.resolve() in final.resolve().parents or final.resolve() == tree.resolve()):
+            raise Failure(f"{final} is inside the data being backed up")
     check_space(inst, backup=size)
     if args.output and shutil.disk_usage(final.parent).free < size:
         raise Failure(f"{final.parent} has less than the {(size >> 20) + 1} MiB free that this can take")
@@ -743,7 +759,7 @@ def remove(inst, args):
     try:
         done = finish_remove(inst)
     except Exception:
-        if inst.dir.exists() and inst.operation and not args.purge_data:
+        if inst.dir.exists() and inst.operation and inst.operation["stage"] == "applying":
             inst.finish(status=inst.operation["prior_status"])
         raise
     say(f"{inst.label}: {done}")
@@ -751,11 +767,13 @@ def remove(inst, args):
 
 def finish_remove(inst):
     operation = inst.operation
-    if shutil.which("docker") or inst.state.get("app_version"):
+    if operation["stage"] != "purging" and (shutil.which("docker") or inst.state.get("app_version")):
         inst.play("remove", "remove", labrack_project=inst.project, labrack_dir=str(inst.dir))
     if not operation["purge"]:
         inst.finish(status="removed" if inst.state.get("app_version") else "new")
         return f"removed; its data and backups are still in {inst.dir}"
+    if operation["stage"] != "purging":
+        inst.stage("purging")
     for path in sorted(inst.dir.iterdir(), key=lambda path: path.name == "state.json"):
         place.remove(path)  # state.json last, so that an interrupted purge can be finished
     inst.dir.rmdir()
@@ -784,9 +802,12 @@ def status(inst, args):
     found["ports"] = {}
     if (inst.dir / "settings.yml").exists():
         manifest, _ = manifests.load(ENGINE, inst.app)
-        settings = manifests.settings(manifest, inst.dir / "settings.yml")
-        found["ports"] = {name: {"port": settings[port["setting"]], "scheme": port["scheme"]}
-                          for name, port in manifest["ports"].items()}
+        try:
+            settings = manifests.settings(manifest, inst.dir / "settings.yml")
+            found["ports"] = {name: {"port": settings[port["setting"]], "scheme": port["scheme"]}
+                              for name, port in manifest["ports"].items()}
+        except Failure as error:
+            found["settings_error"] = str(error)
     found["backups"] = sorted(str(path) for path in inst.backups.glob("*.tar.zst"))
     if args.json:
         print(json.dumps(found))
@@ -796,6 +817,8 @@ def status(inst, args):
     print(f"{inst.label}: {found['status']}, {running}, {version}, engine {found['engine_release']}")
     for name, port in found["ports"].items():
         print(f"  {name}: port {port['port']} ({port['scheme']})")
+    if "settings_error" in found:
+        print(f"  settings: {found['settings_error']}")
     if operation:
         print(f"  {operation['kind']}: {operation['stage']}, "
               + ("in progress" if state.is_active(operation) else "not finished: run `rack recover`"))
@@ -855,6 +878,8 @@ def main():
     if not args.app and args.command == "restore":
         if not Path(args.bundle).is_file():
             raise Failure(f"{args.bundle}: no such bundle")
+        if not shutil.which("zstd"):
+            Instance("labrack", "guest").play("install", "packages", log=False)
         args.app = bundle.read(Path(args.bundle).absolute())["app"]
     if not args.app:
         raise Failure("name the app with --app")

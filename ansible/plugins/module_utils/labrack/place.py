@@ -1,4 +1,5 @@
 """Swap a checked, staged bundle into an instance, so that a crash at any point can be undone or repeated."""
+import contextlib
 import os
 import shutil
 import subprocess
@@ -10,7 +11,16 @@ NAMES = ("data", "settings.yml", "secrets.yml")
 
 
 def remove(path):
+    path = Path(path)
     if path.is_dir() and not path.is_symlink():
+        if os.geteuid() != 0:
+            with contextlib.suppress(OSError):
+                os.chmod(path, 0o700)
+                for top, dirs, _ in os.walk(path):
+                    for name in dirs:
+                        child = os.path.join(top, name)
+                        if not os.path.islink(child):
+                            os.chmod(child, 0o700)
         shutil.rmtree(path)
     else:
         path.unlink(missing_ok=True)

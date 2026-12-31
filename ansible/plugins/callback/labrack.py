@@ -76,7 +76,8 @@ class CallbackModule(Default):
 
     def v2_runner_on_failed(self, result, ignore_errors=False):
         # A loop says only that an item failed; the item says why. The default callback drops the items.
-        details = next((item for item in result.result.get("results") or [] if "exception" in item), result.result)
+        details = next((item for item in result.result.get("results") or []
+                        if item.get("failed") or "exception" in item), result.result)
         super().v2_runner_on_failed(result, ignore_errors)
         if not ignore_errors:
             text = details.get("msg") or details.get("censored") or "failed"

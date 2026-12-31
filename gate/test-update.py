@@ -126,10 +126,15 @@ class Update(harness.GuestCase):
 
     def test_engine_only(self):
         self.ready()
-        self.publish_engine()
+        def newer_shim(tree):
+            shim = tree / "bin/rack"
+            shim.write_text(shim.read_text().replace("SHIM_VERSION = 1 ", "SHIM_VERSION = 2 ").replace(
+                "SCHEMA_VERSIONS = (1,)", "SCHEMA_VERSIONS = (1, 2)"))
+        self.publish_engine(change=newer_shim)
         artifacts = self.guest.state()["artifacts"]
         self.upstream.requests.clear()
         self.ok(self.guest.rack("update", "--engine-only"))
+        self.assertIn("SHIM_VERSION = 2 ", self.guest.shim.read_text())
         self.assertFalse([path for path in self.upstream.requests if "mailpit" in path])
         self.assertEqual((self.guest.state()["artifacts"], self.deployed_by()), (artifacts, "v0.2.0"))
         self.serves("v1.0.0", "before")
@@ -311,6 +316,8 @@ class Update(harness.GuestCase):
             other.listen()
             self.guest.settings(http_port=other.getsockname()[1])
             self.fails(self.guest.rack("install"), "port is already allocated", "correct settings.yml")
+        (self.guest.dir() / "settings.yml").write_text("http_port: bad\n")
+        self.assertIn("http_port must be a port", self.ok(self.guest.rack("status")))
         self.guest.settings()
         self.ok(self.guest.rack("install"))
         self.serves("v1.0.0", "before")

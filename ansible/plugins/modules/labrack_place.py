@@ -1,7 +1,6 @@
 #!/usr/bin/python
 """Swap staged files into an instance, or put back what was there."""
 import os
-import shutil
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.labrack import Failure, place
@@ -20,7 +19,7 @@ def main():
             for name, target in values["mounts"].items():
                 place.fill(os.path.join(values["staging"], "mounts", name), target)
             place.place(values["instance"], values["staging"], values["old"])
-            shutil.rmtree(values["staging"])
+            place.remove(values["staging"])
     except (Failure, OSError) as error:
         module.fail_json(msg=str(error))
     module.exit_json(changed=True)

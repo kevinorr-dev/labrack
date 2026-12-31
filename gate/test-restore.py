@@ -103,6 +103,7 @@ class Restore(harness.GuestCase):
         self.guest.publish("v2.0.0", "v1.0.0")
         self.guest.set("broken", ["v1.0.0", "v2.0.0"])
         self.fails(self.guest.rack("update", "--app-only"), "recovery_failed")
+        (self.guest.dir() / "settings.yml").write_text("bad: 1\n")
         self.guest.set("broken", [])
         self.ok(self.guest.rack("restore", bundle))
         self.serves("v1.0.0", "old")

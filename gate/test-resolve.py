@@ -98,12 +98,13 @@ class Resolve(harness.unittest.TestCase):
         self.refuses("no linux/amd64 image", "linux/arm64")
 
     def test_registry_tags_as_the_source(self):
-        self.upstream.put("/v2/axllent/mailpit/tags/list?n=1000", {"tags": ["latest", "1.9", "1.10.1"]},
+        self.upstream.put("/v2/axllent/mailpit/tags/list?n=1000", {"tags": ["latest", "1", "1.9", "1.10.1", "1.11"]},
                           Link='</v2/axllent/mailpit/tags/list?n=1000&last=x>; rel="next"')
-        self.upstream.put("/v2/axllent/mailpit/tags/list?n=1000&last=x", {"tags": ["2.0.0-beta1", "1.10", "1.2.3"]})
-        self.upstream.image("1.10.1")
+        self.upstream.put("/v2/axllent/mailpit/tags/list?n=1000&last=x",
+                          {"tags": ["2.0.0-beta1", "1.10", "1.2.3", "1.11.0"]})
+        self.upstream.image("1.11.0")
         source = {"source": "oci", "image": "docker.io/axllent/mailpit"}
-        self.assertEqual(self.app(upstream=source)["app_version"], "1.10.1")
+        self.assertEqual(self.app(upstream=source)["app_version"], "1.11.0")
 
     def test_debian_packages(self):
         ordered = ["1.0~rc1-1", "1.0-1", "1.0-1+b1", "1.0-1.1", "1.0a-1", "1.0+dfsg-1", "1.9-1", "1.10-1~bpo13+1",

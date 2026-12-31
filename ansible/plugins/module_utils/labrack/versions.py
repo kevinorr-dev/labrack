@@ -2,7 +2,8 @@
 import functools
 import re
 
-SEMVER = re.compile(r"v?(\d+(?:\.\d+){1,3})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?")
+PART = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
+SEMVER = re.compile(rf"v?(\d+\.\d+\.\d+)(?:-({PART}))?(?:\+{PART})?")
 
 
 def semver(text):
@@ -10,9 +11,9 @@ def semver(text):
     match = SEMVER.fullmatch(text)
     if not match:
         return None
-    numbers = [int(part) for part in match[1].split(".")]
+    numbers = tuple(int(part) for part in match[1].split("."))
     pre = tuple((0, int(part), "") if part.isdigit() else (1, 0, part) for part in (match[2] or "").split(".") if part)
-    return tuple(numbers + [0] * (4 - len(numbers))), not match[2], pre
+    return numbers, not match[2], pre
 
 
 def is_stable(text):

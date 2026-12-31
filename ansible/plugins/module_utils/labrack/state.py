@@ -59,7 +59,7 @@ def _started(pid):
     """When a process started, in clock ticks since the kernel did, or None when there is no such process."""
     try:
         return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
-    except (FileNotFoundError, ProcessLookupError):
+    except (OSError, ValueError):
         return None
 
 
