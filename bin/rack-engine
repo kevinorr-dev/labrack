@@ -30,6 +30,8 @@ try:
 except ImportError:  # no PyYAML: this is the guest's own Python, before main() moves to the engine's runtime
     manifests = None
 
+STAMP = r"\d{8}T\d{12}Z"  # what timestamp() gives
+AUTOMATIC = re.compile(rf"pre-(?:update|restore)-{STAMP}\.tar\.zst")  # only the engine writes a bundle of this name
 KEEP_BUNDLES = 3
 KEEP_LOGS = 30
 
@@ -118,8 +120,8 @@ class Instance:
         self.clean()
 
     def clean(self):
-        for pattern in (".staging-*", ".old-*"):
-            for path in self.dir.glob(pattern):
+        for path in self.dir.iterdir():
+            if re.fullmatch(r"\.(staging|old)-[0-9a-f]{16}", path.name):
                 place.remove(path)
 
     def staging(self):
@@ -493,7 +495,8 @@ def automatic_backup(inst, kind):
 def prune_bundles(inst):
     """Keep the newest automatic pre-update bundles, and any that an unfinished operation needs."""
     needed = ((inst.operation or {}).get("backup") or {}).get("path")
-    for old in sorted(inst.backups.glob("pre-update-*.tar.zst"))[:-KEEP_BUNDLES]:
+    automatic = [path for path in inst.backups.glob("pre-update-*") if AUTOMATIC.fullmatch(path.name)]
+    for old in sorted(automatic)[:-KEEP_BUNDLES]:
         if str(old) != needed:
             old.unlink()
 
@@ -645,6 +648,9 @@ def backup(inst, args):
     final = Path(args.output).absolute() if args.output else inst.backups
     if final.is_dir() or not args.output:
         final = final / f"manual-{inst.app}-{inst.name}-{timestamp()}.tar.zst"
+    if AUTOMATIC.fullmatch(final.name) and final.parent.resolve() == inst.backups.resolve():
+        raise Failure(f"{final.name} is a name for automatic backups, which are deleted when newer ones exist; "
+                      "use another")
     for path in (final, Path(f"{final}.part")):
         if os.path.lexists(path):
             raise Failure(f"{path} exists already")

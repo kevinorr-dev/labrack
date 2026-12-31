@@ -112,6 +112,25 @@ class Update(harness.GuestCase):
                          ["pre-update-20200", "pre-update-20200"])
         self.assertEqual((len(self.guest.bundles("pre-update-*")), len(self.guest.bundles("manual-*"))), (3, 6))
 
+    def test_a_manual_backup_is_never_pruned(self):
+        self.ready()
+        backups = self.guest.dir() / "backups"
+        for number in range(3):
+            (backups / f"pre-update-2020010{number}T000000000000Z.tar.zst").touch()
+        names = ["pre-update-0-manual.tar.zst", "pre-update-20190101T000000000000Z-mine.tar.zst"]
+        for name in names:
+            self.assertIn(name, self.ok(self.guest.rack("backup", "--output", backups / name)))
+            self.assertTrue((backups / name).stat().st_size)
+        self.assertEqual(len(self.guest.bundles("pre-update-2020*")), 3)
+        for name in ("pre-update-20190101T000000000000Z.tar.zst", "pre-restore-20190101T000000000000Z.tar.zst"):
+            self.fails(self.guest.rack("backup", "--output", backups / name), "is a name for automatic backups")
+            self.assertFalse((backups / name).exists())
+        self.ok(self.guest.rack("backup", "--output", self.guest.dir() / ".old-mine.tar.zst"))
+        self.ok(self.guest.rack("update", "--app-only"))
+        self.assertTrue((self.guest.dir() / ".old-mine.tar.zst").exists())
+        self.assertEqual([(backups / name).exists() for name in names], [True, True])
+        self.assertEqual(len(self.guest.bundles("pre-update-*")), 3 + len(names))
+
     # A new engine
 
     def publish_engine(self, tag="v0.2.0", change=lambda tree: None):
