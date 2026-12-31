@@ -1,0 +1,8 @@
+# Download the pinned images. Nothing that runs changes, and older images stay for a rollback.
+- name: Pull the pinned images
+  ansible.builtin.command:
+    argv: [docker, pull, --quiet, "{{ item.value.image }}:{{ item.value.tag }}@{{ item.value.digest }}"]
+  loop: "{{ labrack_artifacts | dict2items | selectattr('value.type', 'equalto', 'oci') | list }}"
+  loop_control:
+    label: "{{ item.value.image }}:{{ item.value.tag }}"
+  changed_when: false

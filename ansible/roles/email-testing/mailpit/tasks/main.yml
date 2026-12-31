@@ -1,0 +1,3 @@
+# docker-lxc is the only target. rack-engine sets labrack_state and labrack_restart.
+- name: Deploy Mailpit with Docker Compose
+  ansible.builtin.include_tasks: docker.yml

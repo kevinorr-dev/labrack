@@ -1,0 +1,3 @@
+# Where things are inside the container.
+mailpit_database: /data/mailpit.db
+mailpit_ui_auth_file: /run/labrack/ui-auth

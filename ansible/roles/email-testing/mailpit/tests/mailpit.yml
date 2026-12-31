@@ -1,0 +1,37 @@
+# Cases for gate/test-catalog.py. It renders each and does the checks that every app shares; `expect` is what the
+# Compose file has to hold besides.
+- name: defaults
+  expect:
+    services:
+      mailpit:
+        environment:
+          MP_DATABASE: /data/mailpit.db
+          MP_MAX_MESSAGES: "500"
+          MP_LABEL: ""
+        ports: ["8025:8025", "1025:1025"]
+
+- name: odd text, other ports and a password
+  settings:
+    http_port: 65535
+    smtp_port: 25
+    max_messages: 0
+    label: "{{ 1 + 1 }} $HOME ${X:-y} \"quoted\" 'it''s' \\ # é 😀, {% raw %}"
+  secrets:
+    ui_auth: "admin:p$$a'ss\"{{word}}\\#"
+  expect:
+    services:
+      mailpit:
+        environment:
+          MP_MAX_MESSAGES: "0"
+          MP_LABEL: "{{ 1 + 1 }} $HOME ${X:-y} \"quoted\" 'it''s' \\ # é 😀, {% raw %}"
+          MP_UI_AUTH_FILE: /run/labrack/ui-auth
+        ports: ["65535:8025", "25:1025"]
+
+- name: text that YAML could take for something else
+  settings:
+    label: "1.10"
+  expect:
+    services:
+      mailpit:
+        environment:
+          MP_LABEL: "1.10"

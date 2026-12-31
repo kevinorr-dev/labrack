@@ -1,0 +1,5 @@
+- name: "Back up {{ labrack_app }}/{{ labrack_instance }}"
+  hosts: localhost
+  tasks:
+    - name: Write the bundle
+      ansible.builtin.include_tasks: ../tasks/backup.yml

@@ -1,0 +1,27 @@
+# Steps: packages, resolve, deploy.
+- name: "Install {{ labrack_app }}/{{ labrack_instance }}: {{ labrack_step }}"
+  hosts: localhost
+  tasks:
+    - name: Prepare the guest
+      ansible.builtin.include_tasks: ../tasks/guest-packages.yml
+      when: labrack_step in ['packages', 'deploy']
+
+    - name: Resolve the newest release
+      ansible.builtin.include_tasks: ../tasks/resolve.yml
+      when: labrack_step == 'resolve'
+
+    - name: Deploy and check the app
+      when: labrack_step == 'deploy'
+      block:
+        - name: Pull the images
+          ansible.builtin.include_tasks: ../tasks/pull.yml
+
+        - name: Start the app
+          ansible.builtin.include_role:
+            name: "{{ labrack_role }}"
+          vars:
+            labrack_state: present
+            labrack_restart: unless-stopped
+
+        - name: Check the app's health
+          ansible.builtin.include_tasks: ../tasks/health.yml

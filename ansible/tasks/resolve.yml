@@ -1,0 +1,19 @@
+# The newest stable app release and engine release, as the custom stats `app` and `engine`. Changes nothing.
+- name: Resolve the newest app release
+  labrack_resolve:
+    upstream: "{{ labrack_upstream }}"
+    components: "{{ labrack_components }}"
+  register: labrack_resolved_app
+  when: labrack_resolve_app
+
+- name: Resolve the newest engine release
+  labrack_resolve:
+    engine: "{{ labrack_engine_repository }}"
+  register: labrack_resolved_engine
+  when: labrack_resolve_engine
+
+- name: Report what was resolved
+  ansible.builtin.set_stats:
+    data:
+      app: "{{ labrack_resolved_app.found | default(none) }}"
+      engine: "{{ labrack_resolved_engine.found | default(none) }}"

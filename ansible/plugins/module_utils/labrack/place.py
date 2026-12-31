@@ -1,0 +1,58 @@
+"""Swap a checked, staged bundle into an instance, so that a crash at any point can be undone or repeated."""
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from . import Failure
+
+NAMES = ("data", "settings.yml", "secrets.yml")
+
+
+def remove(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def place(instance, staging, old):
+    """Move the staged files in, keeping what they replace in old, with a marker for what wasn't there.
+
+    When it is repeated, old keeps what was there before the first time.
+    """
+    instance, staging, old = Path(instance), Path(staging), Path(old)
+    os.sync()  # the staged files are on disk before anything points to them
+    old.mkdir(0o700, exist_ok=True)
+    for name in NAMES:
+        if os.path.lexists(old / name) or (old / f"{name}.absent").exists():
+            remove(instance / name)
+        elif os.path.lexists(instance / name):
+            (instance / name).rename(old / name)
+        else:
+            (old / f"{name}.absent").touch()
+        (staging / name).rename(instance / name)
+    os.sync()
+
+
+def undo(instance, old):
+    """Put back what place() moved to old, from wherever it stopped. Safe to run again."""
+    instance, old = Path(instance), Path(old)
+    for name in NAMES:
+        if os.path.lexists(old / name):
+            remove(instance / name)
+            (old / name).rename(instance / name)
+        elif (old / f"{name}.absent").exists():
+            remove(instance / name)
+    os.sync()
+
+
+def fill(source, target):
+    """Copy a restored external directory to where it belongs, which must be absent or empty."""
+    target = Path(target)
+    if target.is_symlink() or target.exists() and (not target.is_dir() or any(target.iterdir())):
+        raise Failure(f"{target} is not an empty directory")
+    target.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run(["cp", "-a", "--", f"{source}/.", str(target)], capture_output=True, text=True)
+    if done.returncode:
+        raise Failure(f"can't restore {target}: {done.stderr.strip()}")

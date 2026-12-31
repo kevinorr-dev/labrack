@@ -1,0 +1,20 @@
+# Write a bundle of the instance to labrack_bundle_path and read it back. rack-engine gives it its final name.
+- name: Take what a running app can't have copied under it
+  ansible.builtin.include_role:
+    name: "{{ labrack_role }}"
+    tasks_from: backup
+  when: labrack_live
+
+- name: Write and verify the bundle
+  labrack_bundle:
+    path: "{{ labrack_bundle_path }}"
+    instance: "{{ labrack_dir }}"
+    meta: "{{ labrack_bundle_meta }}"
+    replace: "{{ labrack_replace | default({}) }}"
+    mounts: "{{ labrack_mounts }}"
+  register: labrack_written
+
+- name: Report the bundle
+  ansible.builtin.set_stats:
+    data:
+      bundle: "{{ labrack_written.bundle }}"

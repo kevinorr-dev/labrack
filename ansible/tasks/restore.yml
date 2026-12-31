@@ -1,0 +1,16 @@
+# Unpack a bundle into a new 0700 staging directory beside the live data, which this doesn't touch. The unpacker
+# (plugins/module_utils/labrack/bundle.py) refuses ../, absolute paths, links that leave the bundle, devices, pipes,
+# setuid files, duplicates, more than the free disk space, and every file that isn't data, settings or secrets, such
+# as a Compose file or systemd unit.
+- name: Check and unpack the bundle into staging
+  labrack_unpack:
+    path: "{{ labrack_bundle_path }}"
+    dest: "{{ labrack_staging }}"
+    app: "{{ labrack_app }}"
+    sha256: "{{ labrack_bundle_sha256 }}"
+  register: labrack_unpacked
+
+- name: Report what the bundle holds
+  ansible.builtin.set_stats:
+    data:
+      restore: "{{ {'meta': labrack_unpacked.meta, 'size': labrack_unpacked['size']} }}"

@@ -1,0 +1,48 @@
+schema: 1
+name: Mailpit
+summary: Catches the email your applications send and shows it in a web UI
+homepage: https://mailpit.axllent.org
+upstream: axllent/mailpit
+targets: [docker-lxc]
+components:
+  mailpit:
+    type: oci
+    image: docker.io/axllent/mailpit
+    tag: "{version}"
+ports:
+  http:
+    container: 8025
+    setting: http_port
+    scheme: http
+  smtp:
+    container: 1025
+    setting: smtp_port
+    scheme: smtp
+volumes:
+  mail: /data
+health:
+  port: http
+  path: /readyz
+  timeout: 60
+settings:
+  http_port:
+    type: port
+    default: 8025
+    description: Port of the web UI and API
+  smtp_port:
+    type: port
+    default: 1025
+    description: Port that accepts mail over SMTP
+  max_messages:
+    type: integer
+    default: 500
+    min: 0
+    description: How many messages to keep before the oldest are deleted; 0 keeps all of them
+  label:
+    type: string
+    default: ""
+    description: Text shown in the web UI, to tell instances apart
+secrets:
+  ui_auth:
+    description: a user:password (or user:hash) pair for the web UI and API, without spaces
+    pattern: '[^\s:#][^\s:]*:\S+'

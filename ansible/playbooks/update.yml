@@ -1,0 +1,40 @@
+# Steps, in order: resolve, pull, apply, verify, commit. rack-engine records the stage before each, and `rack restore`
+# uses the last three too. Until commit the containers have restart "no", so a reboot can't start a half-updated app.
+- name: "Update {{ labrack_app }}/{{ labrack_instance }}: {{ labrack_step }}"
+  hosts: localhost
+  tasks:
+    - name: Resolve the newest releases
+      ansible.builtin.include_tasks: ../tasks/resolve.yml
+      when: labrack_step == 'resolve'
+
+    - name: Pull the target's images
+      ansible.builtin.include_tasks: ../tasks/pull.yml
+      when: labrack_step == 'pull'
+
+    - name: Deploy the target, stopped
+      ansible.builtin.include_role:
+        name: "{{ labrack_role }}"
+      vars:
+        labrack_state: stopped
+        labrack_restart: "no"
+      when: labrack_step == 'apply'
+
+    - name: Start the target
+      ansible.builtin.include_role:
+        name: "{{ labrack_role }}"
+      vars:
+        labrack_state: present
+        labrack_restart: "no"
+      when: labrack_step == 'verify'
+
+    - name: Restore the normal restart policy
+      ansible.builtin.include_role:
+        name: "{{ labrack_role }}"
+      vars:
+        labrack_state: present
+        labrack_restart: unless-stopped
+      when: labrack_step == 'commit'
+
+    - name: Check the app's health
+      ansible.builtin.include_tasks: ../tasks/health.yml
+      when: labrack_step in ['verify', 'commit']

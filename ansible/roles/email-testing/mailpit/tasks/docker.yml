@@ -1,0 +1,31 @@
+- name: Read the secrets
+  ansible.builtin.set_fact:
+    mailpit_secrets: "{{ lookup('ansible.builtin.file', labrack_dir ~ '/secrets.yml') | from_yaml or {} }}"
+  no_log: true
+
+- name: Create the configuration directory
+  ansible.builtin.file:
+    path: "{{ labrack_dir }}/config"
+    state: directory
+    mode: "0700"
+
+- name: Write the web UI's password file
+  ansible.builtin.copy:
+    content: "{{ mailpit_secrets.ui_auth }}\n"
+    dest: "{{ labrack_dir }}/config/ui-auth"
+    mode: "0600"
+  when: mailpit_secrets.ui_auth is defined
+
+- name: Remove a password file that is no longer wanted
+  ansible.builtin.file:
+    path: "{{ labrack_dir }}/config/ui-auth"
+    state: absent
+  when: mailpit_secrets.ui_auth is not defined
+
+- name: Look at the password file
+  ansible.builtin.stat:
+    path: "{{ labrack_dir }}/config/ui-auth"
+  register: mailpit_password_file
+
+- name: Deploy the containers
+  ansible.builtin.include_tasks: "{{ labrack_tasks }}/compose-deploy.yml"

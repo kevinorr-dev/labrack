@@ -1,0 +1,5 @@
+- name: "Remove the containers of {{ labrack_app }}/{{ labrack_instance }}"
+  hosts: localhost
+  tasks:
+    - name: Remove the containers
+      ansible.builtin.include_tasks: ../tasks/containers-remove.yml

@@ -1,0 +1,10 @@
+# Mailpit writes to its database while it runs, so a live backup takes SQLite's own snapshot of it.
+- name: Snapshot the message database
+  labrack_sqlite_snapshot:
+    src: "{{ labrack_dir }}/data/mail/mailpit.db"
+    dest: "{{ labrack_staging }}/mailpit.db"
+  register: mailpit_snapshot
+
+- name: Use the snapshot in the bundle
+  ansible.builtin.set_fact:
+    labrack_replace: "{{ {'data/mail/mailpit.db': labrack_staging ~ '/mailpit.db'} if mailpit_snapshot.saved else {} }}"
