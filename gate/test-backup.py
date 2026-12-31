@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""`rack backup` and `rack remove`: what a bundle holds, what a failure leaves, and what a removal keeps."""
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import tempfile
+from pathlib import Path
+
+import harness
+
+CONTAINER = "labrack-mailpit-default-mailpit-1"
+
+
+class Backup(harness.GuestCase):
+    def ready(self, **options):
+        self.install("v1.0.0", **options)
+        self.guest.send("before")
+
+    def pid(self):
+        return self.guest.containers()[CONTAINER]["pid"]
+
+    def subjects(self, bundle):
+        """The messages in a bundle's database, which has to be sound."""
+        copy = Path(tempfile.mkdtemp(dir=self.guest.root))
+        for name, content in harness.unbundled(bundle).items():
+            if name.startswith("data/mail/"):
+                (copy / Path(name).name).write_bytes(content)
+        with sqlite3.connect(copy / "mailpit.db") as database:
+            self.assertEqual(database.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            return [row[0] for row in database.execute("SELECT subject FROM messages")]
+
+    def test_a_live_backup(self):
+        self.ready(secrets={"ui_auth": harness.PASSWORD}, label="mine")
+        pid = self.pid()
+        done = self.ok(self.guest.rack("backup"))
+        self.assertEqual(self.pid(), pid, "the app was restarted")
+        [bundle] = self.guest.bundles()
+        self.assertIn(str(bundle), done)
+        self.assertEqual(bundle.stat().st_mode & 0o777, 0o600)
+        self.assertRegex(bundle.name, r"^manual-mailpit-default-\d{8}T\d{12}Z\.tar\.zst$")
+        held = harness.unbundled(bundle)
+        self.assertEqual(sorted(held), ["bundle.json", "data", "data/mail", "data/mail/mailpit.db", "secrets.yml",
+                                        "settings.yml"])
+        self.assertEqual(json.loads(held["secrets.yml"]), {"ui_auth": harness.PASSWORD})
+        self.assertEqual(json.loads(held["settings.yml"])["label"], "mine")
+        meta, state = json.loads(held["bundle.json"]), self.guest.state()
+        self.assertEqual({key: meta[key] for key in ("bundle_schema", "app", "source_origin", "app_version",
+                                                     "artifacts", "engine_release")},
+                         {"bundle_schema": 1, "app": "mailpit", "source_origin": "https://github.com/axllent/mailpit",
+                          "app_version": "v1.0.0", "artifacts": state["artifacts"], "engine_release": "v0.1.0"})
+        self.assertRegex(meta["created_at"], r"^\d{4}-\d\d-\d\dT")
+        self.assertEqual({name: entry["sha256"] for name, entry in meta["entries"].items() if "sha256" in entry},
+                         {name: harness.hashlib.sha256(content).hexdigest() for name, content in held.items()
+                          if content is not None and name != "bundle.json"})
+        self.assertEqual(self.subjects(bundle), ["before"])
+        self.assertIsNone(state.get("pending_operation"))
+        self.leaves_nothing_behind()
+
+    def test_output_stop_and_check(self):
+        self.ready()
+        calls, before = self.guest.calls(), self.guest.state()
+        self.assertIn("v1.0.0", self.ok(self.guest.rack("backup", "--check")))
+        self.assertEqual((self.guest.bundles(), self.guest.state()), ([], before))
+        self.assertNotIn("stop", self.guest.calls()[len(calls):])
+        directory = self.guest.root / "it's $HOME {{ 7 * 7 }}, ok"
+        directory.mkdir()
+        self.ok(self.guest.rack("backup", "--output", directory, "--stop"))
+        [bundle] = directory.iterdir()
+        self.assertEqual((bundle.stat().st_mode & 0o777, self.subjects(bundle)), (0o600, ["before"]))
+        self.assertIn("stop", self.guest.calls()[len(calls):])
+        self.serves("v1.0.0", "before")
+        self.fails(self.guest.rack("backup", "--output", bundle), "exists already")
+        self.fails(self.guest.rack("backup", "--output", directory / "no/where.tar.zst"), "is not a directory")
+        self.ok(self.guest.rack("backup", "--output", "named.tar.zst", cwd=directory))
+        self.assertEqual(self.subjects(directory / "named.tar.zst"), ["before"])
+
+    def test_an_app_that_was_stopped_stays_stopped(self):
+        self.ready()
+        self.guest.run("docker", "stop", CONTAINER)
+        self.ok(self.guest.rack("backup", "--stop"))
+        self.assertIsNone(self.guest.app())
+        self.assertEqual(self.subjects(self.guest.bundles()[0]), ["before"])
+
+    def test_a_failure_leaves_no_file_and_the_app_running(self):
+        self.ready()
+        output = self.guest.root / "mine.tar.zst"
+        (self.guest.docker / "zstd-fail").touch()
+        for flags in ([], ["--stop"], ["--stop", "--output", output]):
+            self.fails(self.guest.rack("backup", *flags), "backup failed during backing_up", "forced zstd failure")
+            self.assertEqual((self.guest.bundles(), output.exists(), output.with_name("mine.tar.zst.part").exists()),
+                             ([], False, False))
+            self.serves("v1.0.0", "before")
+            self.settled("v1.0.0")
+
+    def test_interrupted_while_the_app_is_stopped(self):
+        self.ready()
+        output = self.guest.root / "mine.tar.zst"
+        (self.guest.docker / "zstd-hang").touch()
+        run = self.guest.start("backup", "--stop", "--output", str(output))
+        self.wait_for(output.with_name("mine.tar.zst.part").exists, "the bundle to be started")
+        self.assertIsNone(self.guest.app())
+        os.kill(run.pid, signal.SIGKILL)
+        run.wait()
+        (self.guest.docker / "zstd-hang").unlink()
+        self.assertIn("backup was interrupted", self.ok(self.guest.rack("recover")))
+        self.assertEqual([path.name for path in self.guest.root.glob("mine*")], [])
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+
+    def test_include_mounts(self):
+        harness.add_mount_app(self.guest.engine)
+        library = self.guest.root / "library, $x"
+        library.mkdir()
+        (library / "note").write_text("text")
+        self.guest.publish("v1.0.0")
+        self.guest.settings(app="notes", library=str(library))
+        self.ok(self.guest.rack("install", "--app", "notes"))
+        self.assertIn(f"not included (see --include-mounts): {library}", self.ok(self.guest.rack("backup")))
+        self.ok(self.guest.rack("backup", "--include-mounts"))
+        without, included = map(harness.unbundled, self.guest.bundles(app="notes"))
+        self.assertNotIn("mounts/library/note", without)
+        self.assertEqual(included["mounts/library/note"], b"text")
+        self.assertEqual(json.loads(included["bundle.json"])["mounts"], {"library": str(library)})
+
+    # Removal
+
+    def test_remove_keeps_the_data(self):
+        self.ready(label="kept")
+        self.ok(self.guest.rack("backup"))
+        bundles = self.guest.bundles()
+        for _ in range(2):
+            self.assertIn("still in", self.ok(self.guest.rack("remove")))
+            self.assertEqual((self.guest.containers(), self.guest.bundles()), ({}, bundles))
+            self.assertTrue((self.guest.dir() / "data/mail/mailpit.db").exists())
+        self.assertIn("removed", self.ok(self.guest.rack("status")))
+        self.fails(self.guest.rack("update", "--app-only"), "is not installed")
+        self.guest.publish("v2.0.0", "v1.0.0")
+        self.ok(self.guest.rack("install"))
+        self.serves("v1.0.0", "before")
+        self.assertEqual(self.guest.app()["label"], "kept")
+
+    def test_purge(self):
+        self.ready()
+        self.ok(self.guest.rack("backup"))
+        self.ok(self.guest.rack("remove", "--purge-data"))
+        self.assertEqual((self.guest.containers(), self.guest.dir().exists()), ({}, False))
+        self.fails(self.guest.rack("remove", "--app", "mailpit"), "no app instance mailpit/default")
+
+    def test_a_removal_that_fails_or_is_interrupted(self):
+        self.ready()
+        self.guest.set("faults", [{"match": "^rm|compose .* (down|rm)", "do": "fail"}])
+        self.fails(self.guest.rack("remove", "--purge-data"), "forced failure")
+        self.assertTrue((self.guest.dir() / "data/mail/mailpit.db").exists())
+        self.guest.set("faults", [{"match": "^rm|compose .* (down|rm)", "do": "hang"}])
+        run = self.guest.start("remove", "--purge-data")
+        self.wait_for(lambda: subprocess.run(["grep", "-cE", "^rm|compose .* (down|rm)",
+                                              self.guest.docker / "calls.log"], capture_output=True,
+                                             text=True).stdout.strip() == "2", "the removal to reach docker")
+        os.kill(run.pid, signal.SIGKILL)
+        run.wait()
+        self.guest.set("faults", [])
+        self.ok(self.guest.rack("recover"))
+        self.assertEqual((self.guest.containers(), self.guest.dir().exists()), ({}, False))
+
+
+if __name__ == "__main__":
+    harness.main()

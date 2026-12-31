@@ -1,0 +1,6 @@
+# Takes the place of ansible/tasks/compose-deploy.yml in gate/test-catalog.py: it renders, and runs no containers.
+- name: Render the Compose file
+  ansible.builtin.template:
+    src: "{{ labrack_role }}/templates/docker-compose.yml.j2"
+    dest: "{{ labrack_dir }}/{{ labrack_restart }}.yml"
+    mode: "0600"

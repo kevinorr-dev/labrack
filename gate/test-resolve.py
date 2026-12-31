@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Upstream resolution: which version is newest, and that anything less than a complete answer is an error."""
+import gzip
+import random
+
+import harness
+from labrack import Failure, fetch, resolve, versions
+
+MAILPIT = {"mailpit": {"type": "oci", "image": "docker.io/axllent/mailpit", "tag": "{version}"}}
+
+
+class Resolve(harness.unittest.TestCase):
+    def setUp(self):
+        self.upstream = harness.Upstream()
+        self.addCleanup(self.upstream.close)
+        resolve.GITHUB_API = resolve.DOCKER_HUB = self.upstream.url
+        fetch.ATTEMPTS = 1
+
+    def app(self, upstream="axllent/mailpit", components=MAILPIT, arch="amd64"):
+        return resolve.app(upstream, components, arch)
+
+    def refuses(self, *texts, **options):
+        with self.assertRaises(Failure) as caught:
+            self.app(**options)
+        for text in texts:
+            self.assertIn(text, str(caught.exception))
+
+    def test_newest_stable_from_shuffled_pages(self):
+        releases = ["v1.9.9", "v1.10.0", "v1.35.1", "v2.0.0", "v2.0.10", "v2.0.9", "v0.99.0",
+                    {"tag_name": "v3.0.0", "prerelease": True}, {"tag_name": "v4.0.0", "draft": True}, "v3.0.0-rc.1"]
+        digest = self.upstream.image("v2.0.10", size=5000)
+        for seed in range(20):
+            random.Random(seed).shuffle(releases)
+            self.upstream.releases("axllent/mailpit", releases[:3], releases[3:7], releases[7:])
+            found = self.app()
+            self.assertEqual(found["app_version"], "v2.0.10", releases)
+        self.assertEqual(found["artifacts"], {"mailpit": {
+            "type": "oci", "image": "docker.io/axllent/mailpit", "tag": "v2.0.10", "digest": digest}})
+        self.assertEqual((found["download_size"], found["ignored_tags"]), (5001, []))
+
+    def test_a_tag_that_is_no_version_is_reported(self):
+        self.upstream.releases("axllent/mailpit", ["v1.0.0", "nightly"])
+        self.upstream.image("v1.0.0")
+        self.assertEqual(self.app()["ignored_tags"], ["nightly"])
+
+    def test_never_falls_back_to_an_older_version(self):
+        self.upstream.releases("axllent/mailpit", ["v1.0.0", "v2.0.0"])
+        self.upstream.image("v1.0.0")
+        self.refuses("docker.io/axllent/mailpit has no tag v2.0.0")
+        self.upstream.image("v2.0.0", platforms=("linux/arm64", "windows/amd64"))
+        self.refuses("docker.io/axllent/mailpit:v2.0.0 has no linux/amd64 image", "linux/arm64, windows/amd64")
+        self.assertEqual(self.app(arch="arm64")["app_version"], "v2.0.0")
+
+    def test_no_stable_release(self):
+        self.upstream.releases("axllent/mailpit", [{"tag_name": "v1.0.0", "prerelease": True}])
+        self.refuses("GitHub releases of axllent/mailpit has no stable release")
+        self.upstream.releases("axllent/mailpit", [])
+        self.refuses("has no stable release")
+
+    def test_unreachable(self):
+        self.refuses("/repos/axllent/mailpit/releases", "404")
+        self.upstream.put("/repos/axllent/mailpit/releases?per_page=100", {"message": "rate limit exceeded"}, 403)
+        self.refuses("HTTP 403", "rate limit exceeded")
+        self.upstream.put("/repos/axllent/mailpit/releases?per_page=100", b"oops", 500)
+        self.refuses("HTTP 500", "unreachable")
+        self.upstream.put("/repos/axllent/mailpit/releases?per_page=100", b"<html>")
+        self.refuses("not JSON")
+        self.upstream.releases("axllent/mailpit", ["v1.0.0"], ["v2.0.0"])
+        self.upstream.image("v1.0.0")
+        del self.upstream.answers["/repos/axllent/mailpit/releases?per_page=100&page=2"]
+        self.refuses("page=2", "404")
+        resolve.GITHUB_API = f"http://127.0.0.1:{harness.free_port()}"
+        self.refuses("unreachable", "refused")
+
+    def test_conflicting_metadata(self):
+        release = {"tag_name": "v1.0.0"}
+        self.upstream.image("v1.0.0")
+        self.upstream.releases("axllent/mailpit", [release], [release])  # the list moved while it was read
+        self.assertEqual(self.app()["app_version"], "v1.0.0")
+        self.upstream.releases("axllent/mailpit", [release], [release | {"id": 2}])
+        self.refuses("conflicting metadata", "v1.0.0 is listed twice")
+        self.upstream.releases("axllent/mailpit", ["v2.0.0", "2.0.0", "v1.0.0"])
+        self.refuses("conflicting metadata", "2.0.0 and v2.0.0")
+        self.upstream.releases("axllent/mailpit", [{"tag_name": "v2.0.0", "draft": None}])
+        self.refuses("lacks tag_name, draft or prerelease")
+        self.upstream.releases("axllent/mailpit", [release])
+        self.upstream.put("/v2/axllent/mailpit/manifests/v1.0.0", {"manifests": []},
+                          Docker_Content_Digest="sha256:" + "0" * 64)
+        self.refuses("conflicting metadata", "the registry says")
+
+    def test_single_platform_image(self):
+        self.upstream.releases("axllent/mailpit", ["v1.0.0"])
+        config = self.upstream.put("/config", {"os": "linux", "architecture": "arm64"})
+        self.upstream.put(f"/v2/axllent/mailpit/blobs/{config}", {"os": "linux", "architecture": "arm64"})
+        self.upstream.put("/v2/axllent/mailpit/manifests/v1.0.0",
+                          {"config": {"digest": config, "size": 1}, "layers": [{"size": 2}]})
+        self.assertEqual(self.app(arch="arm64")["download_size"], 3)
+        self.refuses("no linux/amd64 image", "linux/arm64")
+
+    def test_registry_tags_as_the_source(self):
+        self.upstream.put("/v2/axllent/mailpit/tags/list?n=1000", {"tags": ["latest", "1.9", "1.10.1"]},
+                          Link='</v2/axllent/mailpit/tags/list?n=1000&last=x>; rel="next"')
+        self.upstream.put("/v2/axllent/mailpit/tags/list?n=1000&last=x", {"tags": ["2.0.0-beta1", "1.10", "1.2.3"]})
+        self.upstream.image("1.10.1")
+        source = {"source": "oci", "image": "docker.io/axllent/mailpit"}
+        self.assertEqual(self.app(upstream=source)["app_version"], "1.10.1")
+
+    def test_debian_packages(self):
+        ordered = ["1.0~rc1-1", "1.0-1", "1.0-1+b1", "1.0-1.1", "1.0a-1", "1.0+dfsg-1", "1.9-1", "1.10-1~bpo13+1",
+                   "1.10-1", "1.10-1+deb13u2", "1.10-1+deb13u10", "1:0.5-1"]
+        for i, low in enumerate(ordered):
+            self.assertEqual(versions.debian_compare(low, low), 0)
+            for high in ordered[i + 1:]:
+                self.assertEqual((versions.debian_compare(low, high), versions.debian_compare(high, low)), (-1, 1),
+                                 (low, high))
+        source = {"source": "debian", "url": self.upstream.url, "suite": "stable", "package": "notes"}
+        component = {"notes": {key: value for key, value in source.items() if key != "source"} | {"type": "deb"}}
+
+        def publish(*items):
+            text = "\n\n".join(f"Package: {name}\nVersion: {version}\nFilename: pool/x.deb\nSize: 9\nSHA256: {sha}\n"
+                               "Description: a\n Version: 99" for name, version, sha in items)
+            self.upstream.put("/dists/stable/main/binary-amd64/Packages.gz", gzip.compress(text.encode()))
+
+        shuffled = random.Random(1).sample(ordered, len(ordered))
+        publish(*(("notes", version, "a") for version in shuffled), ("notes-extra", "9:9-9", "b"))
+        found = self.app(source, component)
+        self.assertEqual(found["app_version"], "1:0.5-1")
+        self.assertEqual(found["artifacts"]["notes"], {
+            "type": "deb", "package": "notes", "version": "1:0.5-1", "sha256": "a"})
+        publish(("notes", "1", "a"), ("notes", "1", "b"))
+        self.refuses("conflicting metadata", upstream=source, components=component)
+        publish(("other", "1", "a"))
+        self.refuses("has no package notes for amd64", upstream=source, components=component)
+
+    def test_engine_release(self):
+        release = self.upstream.engine("v0.2.0")
+        self.upstream.releases("kevinorr-dev/labrack", ["v0.1.0", {"tag_name": "v0.3.0-rc.1", "prerelease": True}],
+                               [release])
+        found = resolve.engine("kevinorr-dev/labrack")
+        self.assertEqual((found["release"], found["url"].rpartition("/")[2]), ("v0.2.0", "labrack-v0.2.0.tar.gz"))
+        for change, text in ((lambda r: r["assets"].pop(), "has no SHA256SUMS"),
+                             (lambda r: r["assets"][0].update(digest="sha256:0"), "conflicting metadata"),
+                             (lambda r: r.pop("assets"), "malformed")):
+            broken = self.upstream.engine("v0.2.0")
+            change(broken)
+            self.upstream.releases("kevinorr-dev/labrack", [broken, "v0.1.0"])
+            if "assets" not in broken:
+                self.upstream.releases("kevinorr-dev/labrack", [broken | {"assets": None}])
+            with self.assertRaisesRegex(Failure, text):
+                resolve.engine("kevinorr-dev/labrack")
+
+
+if __name__ == "__main__":
+    harness.main()

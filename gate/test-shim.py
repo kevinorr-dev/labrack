@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""bin/rack: which engine it hands a command to, and how it updates itself. The engines here are shell scripts."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SHIM = Path(__file__).resolve().parent.parent / "bin/rack"
+
+
+class Shim(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.opt = self.root / "opt/labrack"
+        self.rack = self.root / "rack"
+        shutil.copy2(SHIM, self.rack)
+        for release in ("v0.9.0", "v0.10.0-rc.2", "v0.10.0-rc.10"):
+            self.engine(release)
+
+    def engine(self, release, shim=None):
+        script = self.opt / "engine" / release / "bin/rack-engine"
+        script.parent.mkdir(parents=True)
+        script.write_text(f'#!/bin/sh\necho "{release}:$*"\nexit 7\n')
+        script.chmod(0o755)
+        (script.parent / "rack").write_text(shim or SHIM.read_text())
+
+    def state(self, app="mailpit", instance="default", **values):
+        path = self.opt / "apps" / app / instance / "state.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"schema_version": 1, "engine_release": "v0.9.0"} | values))
+        return path
+
+    def run_rack(self, *args):
+        return subprocess.run([str(self.rack), *args], capture_output=True, text=True,
+                              env={**os.environ, "LABRACK_PREFIX": str(self.root)})
+
+    def goes_to(self, expected, *args):
+        done = self.run_rack(*args)
+        self.assertEqual((done.returncode, done.stdout.strip()), (7, expected), done.stderr)
+
+    def refuses(self, text, *args):
+        done = self.run_rack(*args)
+        self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+        self.assertIn(text, done.stderr)
+
+    def test_dispatches_by_the_state_of_the_named_instance(self):
+        self.state()
+        self.state(instance="two", engine_release="v0.10.0-rc.2")
+        self.goes_to("v0.9.0:update --app mailpit --check", "update", "--app", "mailpit", "--check")
+        self.goes_to("v0.10.0-rc.2:backup --app=mailpit --instance=two --output a b",
+                     "backup", "--app=mailpit", "--instance=two", "--output", "a b")
+
+    def test_finds_the_only_instance_and_asks_when_there_are_more(self):
+        self.refuses("no app instance", "update")
+        self.state(instance="two", engine_release="v0.10.0-rc.2")
+        self.goes_to("v0.10.0-rc.2:update --app mailpit --instance two", "update")
+        self.state()
+        self.refuses("mailpit/default, mailpit/two", "update")
+
+    def test_status_asks_each_instances_own_engine(self):
+        self.assertEqual(self.run_rack("status").stdout, "rack: no app is installed\n")
+        self.state()
+        self.state(app="notes", engine_release="v0.10.0-rc.2")
+        self.goes_to("v0.9.0:status --app mailpit --instance default\n"
+                     "v0.10.0-rc.2:status --app notes --instance default", "status")
+
+    def test_first_install_and_restore_use_the_newest_engine(self):
+        self.goes_to("v0.10.0-rc.10:install --app mailpit", "install", "--app", "mailpit")
+        self.goes_to("v0.10.0-rc.10:restore b.tar.zst", "restore", "b.tar.zst")
+        self.goes_to("v0.10.0-rc.10:--help", "--help")
+        self.refuses("no app instance mailpit/default", "remove", "--app", "mailpit")
+
+    def test_refuses_a_state_it_cannot_trust(self):
+        self.state(schema_version=2)
+        self.refuses("schema_version 2", "update")
+        self.state(engine_release="../../tmp")
+        self.refuses("invalid engine_release", "update")
+        self.state(engine_release="v3.0.0")
+        self.refuses("engine v3.0.0 is not installed", "update")
+        self.state().write_text("{")
+        self.refuses("can't be read", "update")
+        self.refuses("is not a name", "update", "--app", "../x")
+
+    def shim(self, version, schemas):
+        text = SHIM.read_text()
+        changed = text.replace("SHIM_VERSION = 1 ", f"SHIM_VERSION = {version} ").replace(
+            "SCHEMA_VERSIONS = (1,)", f"SCHEMA_VERSIONS = {schemas}")
+        self.assertNotEqual(changed, text)
+        return changed
+
+    def test_updates_itself_only_to_a_newer_compatible_shim(self):
+        original = self.rack.read_text()
+        for release, version, schemas in (("v1.0.0", 0, (1, 2)), ("v2.0.0", 2, (2,)), ("v3.0.0", 1, (1, 2))):
+            self.engine(release, self.shim(version, schemas))
+            self.state(engine_release=release)
+            self.run_rack("update")
+            self.assertEqual(self.rack.read_text(), original, release)
+        newer = self.shim(2, (1, 2))
+        self.engine("v4.0.0", newer)
+        self.state(engine_release="v4.0.0")
+        for args in (("update", "--check"), ("status",), ("backup",)):
+            self.run_rack(*args)
+            self.assertEqual(self.rack.read_text(), original, args)
+        self.goes_to("v4.0.0:update --app mailpit --instance default", "update")
+        self.assertEqual(self.rack.read_text(), newer)
+        self.assertEqual(self.rack.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["opt", "rack"])
+        self.goes_to("v4.0.0:update --app mailpit --instance default", "update")
+
+    def test_an_unreadable_newer_shim_is_a_warning(self):
+        self.engine("v4.0.0", "not python (")
+        self.state(engine_release="v4.0.0")
+        done = self.run_rack("update")
+        self.assertEqual(done.returncode, 7)
+        self.assertIn("warning", done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

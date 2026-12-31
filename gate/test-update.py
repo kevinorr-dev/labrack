@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""`rack install` and `rack update` through the installed shim: the five stages, failures and interruptions at each."""
+import json
+import os
+import signal
+
+import harness
+
+STAGES = ["preflight", "backing_up", "applying", "verifying", "committed"]
+HANGS = {  # what to hold up to be sure an update is in the middle of a stage
+    "preflight": {"match": "^pull", "do": "hang"},
+    "applying": {"match": " up .*--no-start", "do": "hang"},
+    "verifying": {"match": " up ", "do": "hang", "stage": "verifying"},
+    "committed": {"match": " up ", "do": "hang", "stage": "committed"},
+}
+
+
+class Update(harness.GuestCase):
+    def ready(self, **options):
+        """An installed v1.0.0 with a message, and v2.0.0 released."""
+        self.install("v1.0.0", **options)
+        self.guest.send("before")
+        self.guest.publish("v2.0.0", "v1.0.0")
+
+    def test_update_through_every_stage(self):
+        self.ready()
+        seen, digest = [], self.guest.state()["artifacts"]["mailpit"]["digest"]
+        run = self.guest.start("update", "--app-only")
+        while run.poll() is None:
+            operation = self.guest.operation()
+            seen.append((operation.get("stage"), operation.get("backup_verified", False),
+                         {c["restart"] for c in self.guest.containers().values()} if
+                         operation.get("stage") == "verifying" else None))
+        self.assertEqual(run.returncode, 0, self.guest.output.read_text())
+        self.assertEqual(list(dict.fromkeys(stage for stage, *_ in seen if stage)), STAGES)
+        self.assertTrue(all(verified for stage, verified, _ in seen if stage in STAGES[2:]))
+        self.assertEqual({frozenset(policy) for stage, _, policy in seen if stage == "verifying"}, {frozenset(["no"])})
+        self.serves("v2.0.0", "before")
+        self.settled("v2.0.0")
+        self.assertNotEqual(self.guest.state()["artifacts"]["mailpit"]["digest"], digest)
+        self.assertEqual(len(self.guest.bundles("pre-update-*")), 1)
+        self.assertFalse([path for path in self.upstream.requests if "kevinorr-dev" in path])
+        images = json.loads((self.guest.docker / "state.json").read_text())["images"]
+        self.assertEqual(len(images), 2, "the prior image is gone")
+        self.assertIn("up to date", self.ok(self.guest.rack("update", "--app-only")))
+        self.assertEqual(len(self.guest.bundles()), 1)
+
+    def test_check_changes_nothing(self):
+        self.ready()
+        self.upstream.releases("kevinorr-dev/labrack", [self.upstream.engine("v0.2.0")])
+        self.guest.run("docker", "stop", "labrack-mailpit-default-mailpit-1")  # so that its database stands still
+        before, containers = self.guest.tree(), self.guest.containers()
+        done = self.ok(self.guest.rack("update", "--check"))
+        self.assertRegex(done, r"^engine: v0\.1\.0 -> v0\.2\.0\napp: v1\.0\.0 \(\w{12}\) -> v2\.0\.0 \(\w{12}\)\n$")
+        self.assertIn("(current)", self.ok(self.guest.rack("backup", "--check")) + "(current)")
+        self.assertEqual((self.guest.tree(), self.guest.containers()), (before, containers))
+
+    def test_resolution_failures_change_nothing(self):
+        self.ready()
+        state = self.guest.state()
+        self.upstream.releases("axllent/mailpit", ["v1.0.0", "v2.0.0", "v3.0.0"])
+        self.fails(self.guest.rack("update", "--app-only"), "docker.io/axllent/mailpit has no tag v3.0.0",
+                   "failed during preflight")
+        self.fails(self.guest.rack("update", "--app-only", "--check"), "has no tag v3.0.0")
+        self.upstream.releases("axllent/mailpit", ["v0.9.0"])
+        self.guest.publish("v0.9.0")
+        self.fails(self.guest.rack("update", "--app-only"), "older than the installed v1.0.0; refusing to go back")
+        self.upstream.image("v3.0.0", size=1 << 50)
+        self.upstream.releases("axllent/mailpit", ["v3.0.0"])
+        self.fails(self.guest.rack("update", "--app-only"), "MiB is needed")
+        self.fails(self.guest.rack("update"), "kevinorr-dev/labrack/releases", "404")
+        self.assertEqual(self.guest.state(), state)
+        self.assertEqual(self.guest.bundles(), [])
+        self.serves("v1.0.0", "before")
+
+    def test_a_failed_first_install_changes_nothing(self):
+        self.upstream.releases("axllent/mailpit", ["v1.0.0"])
+        self.fails(self.guest.rack("install", "--app", "mailpit"), "has no tag v1.0.0")
+        self.assertFalse(self.guest.dir().exists())
+        self.fails(self.guest.rack("install", "--app", "nothing"), "no app nothing")
+        self.guest.publish("v1.0.0")
+        self.guest.settings(http_port=0)
+        self.fails(self.guest.rack("install", "--app", "mailpit"), "http_port must be a port")
+        self.assertFalse((self.guest.dir() / "state.json").exists())
+        self.guest.set("broken", ["v1.0.0"])
+        self.guest.settings()
+        self.fails(self.guest.rack("install", "--app", "mailpit"), "health check", "its containers were removed")
+        self.assertEqual((self.guest.containers(), self.guest.state()["status"]), ({}, "new"))
+        self.guest.set("broken", [])
+        self.ok(self.guest.rack("install"))
+        self.serves("v1.0.0")
+
+    def test_prompt(self):
+        self.ready()
+        for answer in ("n\n", ""):
+            done = self.fails(self.guest.rack("update", "--app-only", "--prompt", input=answer), "answer was not yes")
+            self.assertIn("-> v2.0.0", done.stdout)
+        self.settled("v1.0.0")
+        self.ok(self.guest.rack("update", "--app-only", "--prompt", input="y\n"))
+        self.settled("v2.0.0")
+
+    def test_keeps_three_automatic_backups(self):
+        self.ready()
+        for number in range(5):
+            (self.guest.dir() / f"backups/pre-update-2020010{number}T000000000000Z.tar.zst").touch()
+            (self.guest.dir() / f"backups/manual-{number}.tar.zst").touch()
+        self.ok(self.guest.rack("backup"))
+        self.assertEqual([path.name[:19] for path in self.guest.bundles("pre-update-*")],
+                         ["pre-update-20200102", "pre-update-20200103", "pre-update-20200104"])
+        self.ok(self.guest.rack("update", "--app-only"))
+        self.assertEqual([path.name[:16] for path in self.guest.bundles("pre-update-*")][:2],
+                         ["pre-update-20200", "pre-update-20200"])
+        self.assertEqual((len(self.guest.bundles("pre-update-*")), len(self.guest.bundles("manual-*"))), (3, 6))
+
+    # A new engine
+
+    def publish_engine(self, tag="v0.2.0", change=lambda tree: None):
+        def marked(tree):
+            template = tree / "ansible/roles/email-testing/mailpit/templates/docker-compose.yml.j2"
+            template.write_text(template.read_text().replace("MP_LABEL: ", f"MP_ENGINE: {tag}\n      MP_LABEL: "))
+            change(tree)
+        self.upstream.releases("kevinorr-dev/labrack", ["v0.0.9", self.upstream.engine(tag, marked)])
+
+    def deployed_by(self):
+        return next(iter(self.guest.containers().values()))["environment"].get("MP_ENGINE", "v0.1.0")
+
+    def test_engine_only(self):
+        self.ready()
+        self.publish_engine()
+        artifacts = self.guest.state()["artifacts"]
+        self.upstream.requests.clear()
+        self.ok(self.guest.rack("update", "--engine-only"))
+        self.assertFalse([path for path in self.upstream.requests if "mailpit" in path])
+        self.assertEqual((self.guest.state()["artifacts"], self.deployed_by()), (artifacts, "v0.2.0"))
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0", engine="v0.2.0")
+        self.assertEqual([path.name for path in self.guest.engine.parent.iterdir()], ["v0.2.0"])
+        self.assertIn("v2.0.0", self.ok(self.guest.rack("update", "--app-only")))
+        self.settled("v2.0.0", engine="v0.2.0")
+
+    def test_engine_and_app_together_and_back(self):
+        self.ready()
+        self.publish_engine()
+        self.guest.set("broken", ["v2.0.0"])
+        self.fails(self.guest.rack("update"), "failed during verifying", "rolled back")
+        self.assertEqual(self.deployed_by(), "v0.1.0")
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+        self.guest.set("broken", [])
+        self.ok(self.guest.rack("update"))
+        self.assertEqual(self.deployed_by(), "v0.2.0")
+        self.serves("v2.0.0", "before")
+        self.settled("v2.0.0", engine="v0.2.0")
+
+    def test_an_engine_that_cannot_be_trusted_or_used(self):
+        self.ready()
+        self.publish_engine()
+        self.upstream.put("/v0.2.0/labrack-v0.2.0.tar.gz", b"something else")
+        self.fails(self.guest.rack("update"), "SHA-256 is", "failed during preflight")
+        self.publish_engine(change=lambda tree: (tree / "ansible/engine.json").write_text('{"contract": 2}'))
+        self.fails(self.guest.rack("update"), "contract 2")
+        self.assertEqual([path.name for path in self.guest.engine.parent.iterdir()], ["v0.1.0"])
+        self.settled("v1.0.0")
+
+    # Failures
+
+    def fails_and_comes_back(self, stage, reason):
+        self.fails(self.guest.rack("update", "--app-only"), f"failed during {stage}", reason)
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+
+    def test_failure_in_preflight(self):
+        self.ready()
+        self.guest.set("faults", [{"match": "^pull", "do": "fail"}])
+        self.fails_and_comes_back("preflight", "forced failure of: pull")
+        self.assertEqual(self.guest.bundles(), [])
+
+    def test_failure_in_backing_up(self):
+        self.ready()
+        (self.guest.docker / "zstd-fail").touch()
+        self.fails_and_comes_back("backing_up", "can't write the bundle")
+        self.assertEqual(self.guest.bundles(), [])
+
+    def test_failure_in_applying(self):
+        self.ready()
+        self.guest.set("faults", [{"match": "--no-start", "do": "fail"}])
+        self.fails_and_comes_back("applying", "forced failure")
+
+    def test_failure_in_verifying(self):
+        self.ready()
+        self.guest.set("broken", ["v2.0.0"])
+        self.fails_and_comes_back("verifying", "health check")
+
+    # Interruptions
+
+    def interrupt(self, stage, number=signal.SIGKILL):
+        """Send a signal to an update that is held up in a stage. Returns the finished process's output."""
+        hold = self.guest.docker / "zstd-hang"
+        if stage == "backing_up":
+            hold.touch()
+        else:
+            self.guest.set("faults", [HANGS[stage]])
+        run = self.guest.start("update", "--app-only")
+        match = "up" if stage != "preflight" else "pull"
+        self.wait_for(lambda: self.guest.operation().get("stage") == stage and (
+            self.guest.bundles("*.part") if stage == "backing_up" else
+            f" {match} " in " " + self.guest.calls().splitlines()[-1]), f"the update to reach {stage}")
+        done = self.guest.rack("backup")  # another run leaves an active operation alone
+        self.assertIn(f"update is running ({stage}, PID {run.pid})", done.stderr)
+        os.kill(run.pid, number)
+        if number != signal.SIGKILL:
+            self.guest.set("faults", [])
+        run.wait(timeout=90)
+        self.guest.set("faults", [])
+        hold.unlink(missing_ok=True)
+        return run.returncode, self.guest.output.read_text()
+
+    def interrupted(self, stage, version="v1.0.0"):
+        self.ready()
+        self.assertEqual(self.interrupt(stage)[0], -signal.SIGKILL)
+        self.assertEqual(self.guest.operation()["stage"], stage)
+        self.assertIn(f"{stage}, not finished", self.ok(self.guest.rack("status")))
+        self.fails(self.guest.rack("update", "--check"), "run `rack recover` first")
+        self.guest.run("docker", "fake-reboot")
+        if stage in ("applying", "verifying"):
+            self.assertIsNone(self.guest.app(), "a half-updated app came back by itself")
+        self.assertIn(f"update was interrupted during {stage}", self.ok(self.guest.rack("recover")))
+        self.serves(version, "before")
+        self.settled(version)
+        self.assertIn("nothing to recover", self.ok(self.guest.rack("recover")))
+
+    def test_interrupted_in_preflight(self):
+        self.interrupted("preflight")
+
+    def test_interrupted_in_backing_up(self):
+        self.interrupted("backing_up")
+        self.assertEqual(self.guest.bundles(), [])
+
+    def test_interrupted_in_applying(self):
+        self.interrupted("applying")
+
+    def test_interrupted_in_verifying(self):
+        self.interrupted("verifying")
+
+    def test_interrupted_in_committed(self):
+        self.interrupted("committed", version="v2.0.0")
+
+    def test_the_next_update_recovers_first(self):
+        self.ready()
+        self.interrupt("applying")
+        output = self.ok(self.guest.rack("update", "--app-only"))
+        self.assertIn("interrupted during applying", output)
+        self.serves("v2.0.0", "before")
+        self.settled("v2.0.0")
+
+    def test_sigterm_rolls_back_at_once(self):
+        self.ready()
+        code, output = self.interrupt("verifying", signal.SIGTERM)
+        self.assertEqual(code, 1, output)
+        self.assertIn("stopped by SIGTERM; rolled back", output)
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+
+    def test_recovery_failed_stops_the_app_and_can_be_retried(self):
+        self.ready()
+        self.guest.set("broken", ["v1.0.0", "v2.0.0"])
+        done = self.fails(self.guest.rack("update", "--app-only"), "recovery_failed", "the app is stopped",
+                          "its data is in")
+        state = self.guest.state()
+        self.assertEqual((state["status"], state["app_version"], state["pending_operation"]["stage"]),
+                         ("recovery_failed", "v1.0.0", "recovery_failed"))
+        self.assertIsNone(self.guest.app(), done.stdout)
+        self.guest.run("docker", "fake-reboot")
+        self.assertIsNone(self.guest.app())
+        self.assertIn("recovery_failed, stopped", self.ok(self.guest.rack("status")))
+        for command in ("update", "backup", "install"):
+            self.fails(self.guest.rack(command), "recovery failed before")
+        self.fails(self.guest.rack("recover"), "recovery_failed")
+        self.guest.set("broken", [])
+        self.assertIn("rolled back", self.ok(self.guest.rack("recover")))
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+
+    def test_a_damaged_backup_is_not_restored(self):
+        self.ready()
+        self.interrupt("verifying")
+        self.guest.bundles("pre-update-*")[0].write_bytes(b"damaged")
+        self.fails(self.guest.rack("recover"), "recovery_failed", "SHA-256 is not the one recorded")
+        self.assertIsNone(self.guest.app())
+
+    # Settings
+
+    def test_install_again_applies_settings_and_keeps_the_version(self):
+        self.ready()
+        label = '{{ lookup("pipe", "id") }} $HOME "quoted" \'é 😀'
+        self.guest.settings(label=label, secrets={"ui_auth": harness.PASSWORD})
+        self.upstream.requests.clear()
+        self.ok(self.guest.rack("install"))
+        self.assertEqual(self.upstream.requests, [])
+        self.assertIsNone(self.guest.app(), "the password is not asked for")
+        self.assertEqual(self.guest.app(password=harness.PASSWORD)["version"], "v1.0.0")
+        self.guest.settings(label=label, secrets={})
+        self.ok(self.guest.rack("install"))
+        self.assertEqual(self.guest.app()["label"], label)
+        self.serves("v1.0.0", "before")
+
+    def test_a_reinstall_that_fails_can_be_corrected(self):
+        self.ready()
+        with harness.socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            self.guest.settings(http_port=other.getsockname()[1])
+            self.fails(self.guest.rack("install"), "port is already allocated", "correct settings.yml")
+        self.guest.settings()
+        self.ok(self.guest.rack("install"))
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+
+    def test_two_instances_live_side_by_side(self):
+        self.ready()
+        self.guest.settings("two", label="second")
+        self.ok(self.guest.rack("install", "--app", "mailpit", "--instance", "two"))
+        self.guest.send("only in two", "two")
+        self.assertEqual((self.guest.app("two")["version"], self.guest.app("two")["messages"]),
+                         ("v2.0.0", ["only in two"]))
+        self.serves("v1.0.0", "before")
+        self.fails(self.guest.rack("update"), "mailpit/default, mailpit/two")
+        lines = [json.loads(line) for line in self.ok(self.guest.rack("status", "--json")).splitlines()]
+        self.assertEqual([(line["instance"], line["app_version"], line["running"], line["ports"]["http"]["port"])
+                          for line in lines],
+                         [("default", "v1.0.0", True, self.guest.ports["default"]["http_port"]),
+                          ("two", "v2.0.0", True, self.guest.ports["two"]["http_port"])])
+        self.ok(self.guest.rack("remove", "--app", "mailpit", "--instance", "two", "--purge-data"))
+        self.serves("v1.0.0", "before")
+
+
+if __name__ == "__main__":
+    harness.main()
