@@ -1,4 +1,5 @@
 """Releases and the catalog site: the next tag, what is refused, what a failure leaves, and what the site says."""
+import io
 import json
 import sys
 import unittest
@@ -15,8 +16,19 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 ASSETS = ["labrack-{}.tar.gz", "labrack", "SHA256SUMS"]
 
 
+class Asset:
+    def __init__(self, name):
+        self.name = name
+
+    def read_bytes(self):
+        return self.name.encode()
+
+    def open(self, mode):
+        return io.BytesIO(self.read_bytes())
+
+
 def build(tree, tag, target):
-    return [Path(name.format(tag)) for name in ASSETS]
+    return [Asset(name.format(tag)) for name in ASSETS]
 
 
 def release(tag, prerelease=False, draft=False, at="2026-01-01T00:00:00Z"):
@@ -57,8 +69,8 @@ class Publish(unittest.TestCase):
     def production(self, version="v0.1.0", ref="v0.1.0-rc.1", branch="refs/heads/main"):
         return publish.production(self.api, build, version, ref, Path("tested"), COMMIT, Path("out"), branch)
 
-    def candidate(self):
-        return publish.candidate(self.api, build, ROOT, COMMIT, Path("out"))
+    def candidate(self, commit=COMMIT):
+        return publish.candidate(self.api, build, ROOT, commit, Path("out"))
 
     def check(self, tag, prerelease, latest):
         [found] = [item for item in self.api.made if item["tag_name"] == tag]
@@ -105,10 +117,38 @@ class Publish(unittest.TestCase):
                     self.production()
                 self.assertEqual([(item["draft"], item["published_at"]) for item in self.api.made], [(True, None)])
                 self.assertEqual(self.api.tags(), [])
+                uploaded = self.api.releases()[0]["assets"]
+                if call == "upload SHA256SUMS":
+                    self.api.made[0]["assets"].append(
+                        {"id": 99, "name": "SHA256SUMS", "state": "starter", "size": 0})
                 del self.api.fails[call]
                 self.production()
                 self.assertEqual(len(self.api.made), 1)
                 self.check("v0.1.0", False, "true")
+                self.assertEqual(self.api.made[0]["assets"][:len(uploaded)], uploaded)
+
+    def test_a_draft_does_not_lose_its_commit_or_assets(self):
+        draft = self.api.create({"tag_name": "v0.1.0", "target_commitish": "a" * 40,
+                                 "draft": True, "prerelease": False})
+        with self.assertRaisesRegex(ValueError, "different release inputs"):
+            self.production()
+        self.assertEqual(self.api.releases(), [draft])
+        self.api.made[0]["target_commitish"] = COMMIT
+        self.api.upload(draft, Asset("labrack"))
+        self.api.made[0]["assets"][0]["digest"] = "sha256:different"
+        before = self.api.releases()
+        with self.assertRaisesRegex(ValueError, "different contents"):
+            self.production()
+        self.assertEqual(self.api.releases(), before)
+
+    def test_candidate_reserves_a_draft_of_another_commit(self):
+        self.api.fails["upload SHA256SUMS"] = "HTTP 502"
+        with self.assertRaises(github.Failure):
+            self.candidate()
+        draft = self.api.releases()[0]
+        del self.api.fails["upload SHA256SUMS"]
+        self.assertEqual(self.candidate("a" * 40), "v0.1.0-rc.2")
+        self.assertEqual(self.api.releases()[0], draft)
 
     def test_says_why_github_may_refuse_a_commit(self):
         self.api.fails["create"] = "HTTP 403: Resource not accessible by integration"

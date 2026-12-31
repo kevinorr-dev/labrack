@@ -1,5 +1,6 @@
 """release/github.py's GitHub without a network. Publishing a release makes its tag, as GitHub does."""
 import copy
+import hashlib
 
 from release.github import Failure
 
@@ -56,7 +57,10 @@ class GitHub:
         found = self._find(release)
         if any(asset["name"] == path.name for asset in found["assets"]):
             raise Failure("HTTP 422: already_exists")
-        found["assets"].append({"id": self._next(), "name": path.name})
+        asset = {"id": self._next(), "name": path.name, "state": "uploaded",
+                 "digest": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()}
+        found["assets"].append(asset)
+        return copy.deepcopy(asset)
 
     def published(self, tag, prerelease=False):
         """A release that was there before the test."""

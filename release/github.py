@@ -53,4 +53,4 @@ class GitHub:
     def upload(self, release, path):
         url = (f"https://uploads.github.com/repos/{self.repository}/releases/{release['id']}/assets"
                f"?name={quote(path.name)}")
-        self._api(url, "--method", "POST", "-H", "Content-Type: application/octet-stream", "--input", str(path))
+        return self._api(url, "--method", "POST", "-H", "Content-Type: application/octet-stream", "--input", str(path))

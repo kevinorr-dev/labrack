@@ -30,6 +30,9 @@ gh workflow run release.yml --ref main -f version=v0.1.0 -f ref=v0.1.0-rc.3
 GitHub doesn't let a workflow's token tag a commit whose `.github/workflows/` differ from those of `main`, so promote
 one from after their last change.
 
+If uploading a release fails, rerun the release job with the same ref and version. The draft keeps its confirmed
+uploads, and the retry completes missing uploads before publishing.
+
 Both workflows then deploy the catalog site from the published releases ([`site.yml`](.github/workflows/site.yml)). When
 only that fails, re-run the failed job: it publishes nothing.
 

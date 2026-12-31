@@ -26,7 +26,8 @@ PROGRAMS = {
             'file://$SERVED}"); done\nPATH="$REAL_PATH" exec curl "${words[@]}"\n',
     "gh": "#!/bin/sh\nexit 1\n"}
 GH = """#!/usr/bin/env python3
-import json, os, sys
+import hashlib, json, os, sys
+from pathlib import Path
 body = sys.stdin.read() if sys.argv[-2:] == ["--input", "-"] else ""
 with open(os.environ["LOG"], "a") as log:
     log.write(json.dumps([sys.argv[2:], body]) + "\\n")
@@ -34,6 +35,9 @@ if os.environ.get("BROKEN"):
     sys.exit("gh: Bad credentials (HTTP 401)")
 if "--paginate" in sys.argv:
     print("[[]]")
+elif "?name=" in sys.argv[2]:
+    digest = hashlib.sha256(Path(sys.argv[-1]).read_bytes()).hexdigest()
+    print(json.dumps({"state": "uploaded", "digest": "sha256:" + digest}))
 else:
     print(json.dumps({"id": 7, "assets": []}))
 """

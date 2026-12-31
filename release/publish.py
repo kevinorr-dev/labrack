@@ -11,6 +11,7 @@ A release is made as a draft, gets every asset and is then published, because pu
 failed before that leaves the draft, which the next run of the same tag takes over.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -34,19 +35,42 @@ def build(tree, tag, target):
     return [target / name for name in (f"labrack-{tag}.tar.gz", "labrack", "SHA256SUMS")]
 
 
+def attach(api, draft, assets):
+    """Keep complete, matching uploads and retry only missing or failed uploads."""
+    local = {}
+    for path in assets:
+        with path.open("rb") as stream:
+            local[path.name] = (path, "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest())
+    failed = []
+    for asset in draft["assets"]:
+        name = asset["name"]
+        if name not in local:
+            raise ValueError(f"draft {draft['tag_name']} has an unexpected asset: {name}")
+        if asset["state"] == "starter" and asset["size"] == 0:
+            failed.append(asset)
+        elif asset["state"] == "uploaded" and asset["digest"] == local[name][1]:
+            del local[name]
+        else:
+            raise ValueError(f"draft {draft['tag_name']} has different contents for {name}")
+    for asset in failed:
+        api.delete_asset(asset)
+    for path, digest in local.values():
+        uploaded = api.upload(draft, path)
+        if uploaded["state"] != "uploaded" or uploaded["digest"] != digest:
+            raise github.Failure(f"GitHub did not confirm the upload of {path.name}")
+
+
 def publish(api, releases, tag, commit, assets, prerelease):
     """Publish these files as the release of a new tag on a commit."""
     fields = {"tag_name": tag, "target_commitish": commit, "prerelease": prerelease,
               "name": f"{tag} (testing build)" if prerelease else tag, "body": NOTES[prerelease]}
     try:
         draft = next((release for release in releases if release["draft"] and release["tag_name"] == tag), None)
-        draft = api.update(draft, fields) if draft else api.create({**fields, "draft": True})
-        names = {path.name for path in assets}
-        for asset in draft["assets"]:
-            if asset["name"] in names:
-                api.delete_asset(asset)
-        for path in assets:
-            api.upload(draft, path)
+        if draft and (draft["target_commitish"] != commit or draft["prerelease"] != prerelease):
+            raise ValueError(f"draft {tag} already targets {draft['target_commitish']} with different release inputs")
+        if draft is None:
+            draft = api.create({**fields, "draft": True})
+        attach(api, draft, assets)
         api.update(draft, {**fields, "draft": False, "make_latest": "false" if prerelease else "true"})
     except github.Failure as problem:
         if "HTTP 403" in str(problem) or "HTTP 404" in str(problem):
@@ -58,7 +82,9 @@ def publish(api, releases, tag, commit, assets, prerelease):
 
 def candidate(api, builder, tree, commit, target):
     releases = api.releases()
-    tag = tags.next_rc(tags.latest_production(api, releases), releases, api.tags())
+    reserved = [item["tag_name"] for item in releases if item["draft"]
+                and (item["target_commitish"] != commit or not item["prerelease"])]
+    tag = tags.next_rc(tags.latest_production(api, releases), releases, [*api.tags(), *reserved])
     publish(api, releases, tag, commit, builder(tree, tag, target), prerelease=True)
     return tag
 
