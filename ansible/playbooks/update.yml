@@ -1,5 +1,6 @@
-# Steps, in order: resolve, pull, apply, verify, commit. rack-engine records the stage before each, and `rack restore`
-# uses the last three too. Until commit the containers have restart "no", so a reboot can't start a half-updated app.
+# Steps, in order: resolve, pull, apply, verify, commit. rack-engine records the stage before each. `rack restore` uses
+# the last three too, and records the last as part of verifying. Until commit the containers have restart "no", so a
+# reboot can't start a half-updated app.
 - name: "Update {{ labrack_app }}/{{ labrack_instance }}: {{ labrack_step }}"
   hosts: localhost
   tasks:

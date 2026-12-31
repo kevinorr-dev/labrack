@@ -677,17 +677,22 @@ def confirmed():
 
 
 def deploy(inst, target, engine):
-    """From `applying` to the end, which `update` and `restore` share."""
+    """From `applying` to the end, which `update` and `restore` share.
+
+    An update that has been verified is finished, not undone, so its last deploy has a stage of its own, `committed`.
+    A restore can be undone until its operation ends: its last deploy still belongs to `verifying`.
+    """
     variables = inst.variables(engine, target["app_version"], target["artifacts"])
     inst.play("update", "apply", engine, **variables)
     inst.stage("verifying")
     inst.play("update", "verify", engine, **variables)
-    inst.stage("committed")
+    if inst.operation["kind"] == "update":
+        inst.stage("committed")
     commit(inst)
 
 
 def commit(inst):
-    """Finish a verified operation. Recovery repeats this one instead of undoing it."""
+    """Finish a verified operation. Recovery repeats this for an update that is `committed`."""
     target = inst.operation["target"]
     engine = paths.ENGINES / target["engine_release"]
     inst.play("update", "commit", engine, **inst.variables(engine, target["app_version"], target["artifacts"]))

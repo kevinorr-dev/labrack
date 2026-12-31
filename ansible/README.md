@@ -38,6 +38,9 @@ instance back before it does anything else. `rack recover` does only that.
 | `verifying` | Start them and check the app's health | The same |
 | `committed` | Set the normal restart policy, record the new version | Finished, not undone |
 
+A restore goes through the same stages except `committed`: its last deploy, with the normal restart policy, is still part
+of `verifying`, so until the restore has ended a failure puts everything back.
+
 When putting it back fails too, the state is `recovery_failed` and the app stays stopped. `rack recover` tries again,
 and `rack restore <bundle>` starts from any bundle. `rack install`, `rack restore` and `rack remove` replace a failed
 recovery only when they succeed: until then `failed_before` keeps it, with its backup, and `rack recover` still works.

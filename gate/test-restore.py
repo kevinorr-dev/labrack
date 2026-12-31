@@ -84,6 +84,32 @@ class Restore(harness.GuestCase):
         self.assertEqual(self.guest.app()["label"], "new")
         self.settled("v2.0.0")
 
+    def test_the_last_deploy_can_still_be_undone(self):
+        """The restored version works until it gets its normal restart policy: by failing there, or being cut off."""
+        bundle = self.bundle(label="old")
+        self.moved_on()
+        self.guest.set("broken", ["v1.0.0 unless-stopped"])
+        done = self.fails(self.guest.rack("restore", bundle), "restore failed during verifying", "rolled back")
+        self.assertIn("Restore the normal restart policy", done.stdout.partition("restore: verifying")[2])
+        self.serves("v2.0.0", "old", "new")
+        self.assertEqual(self.guest.app()["label"], "new")
+        self.settled("v2.0.0")
+        run = self.guest.start("restore", str(bundle))
+        self.wait_for(lambda: "unless-stopped" in {c["restart"] for c in self.guest.containers().values()
+                                                   if ":v1.0.0@" in c["image"]}, "the restore's last deploy")
+        os.kill(run.pid, signal.SIGKILL)
+        run.wait()
+        self.assertIn("rolled back", self.ok(self.guest.rack("recover")))
+        self.serves("v2.0.0", "old", "new")
+        self.settled("v2.0.0")
+        self.guest.set("broken", ["v1.0.0 unless-stopped", "v2.0.0"])
+        self.fails(self.guest.rack("restore", bundle), "recovery_failed", "the app is stopped", "pre-restore-")
+        self.assertIsNone(self.guest.app())
+        self.assertEqual(self.guest.state()["status"], "recovery_failed")
+        self.guest.set("broken", [])
+        self.ok(self.guest.rack("recover"))
+        self.serves("v2.0.0", "old", "new")
+
     def test_a_failure_after_which_nothing_works(self):
         bundle = self.bundle()
         self.moved_on()
