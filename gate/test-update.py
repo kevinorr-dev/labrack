@@ -180,6 +180,32 @@ class Update(harness.GuestCase):
         self.ok(self.guest.rack("install"))
         self.serves("v1.0.0")
 
+    def test_an_install_makes_staged_files_private(self):
+        """Whoever staged them, and again when an installed app is installed again."""
+        self.guest.publish("v1.0.0")
+        self.guest.settings(secrets={"ui_auth": harness.PASSWORD})
+        files = [self.guest.dir() / name for name in ("settings.yml", "secrets.yml")]
+        content = [path.read_text() for path in files]
+        for _ in range(2):
+            for path in files:
+                path.chmod(0o644)
+            self.ok(self.guest.rack("install", "--app", "mailpit"))
+            self.assertEqual([path.stat().st_mode & 0o7777 for path in files], [0o600, 0o600])
+            self.assertEqual([path.read_text() for path in files], content)
+
+    def test_an_install_gives_settings_and_secrets_to_root(self):
+        engine, patch = self.engine(), harness.unittest.mock.patch.object
+        self.guest.settings()  # only settings.yml, so that secrets.yml is made here
+        inst, owned = engine.Instance("mailpit", "default"), []
+        files = [inst.dir / "settings.yml", inst.dir / "secrets.yml"]
+        for euid, expected in ((0, [(path, 0, 0) for path in files]), (1000, [])):
+            with patch(engine.os, "geteuid", return_value=euid), \
+                    patch(engine.os, "chown", lambda *args: owned.append(args)):
+                engine.defaults_written(inst)
+            self.assertEqual(owned, expected)
+            self.assertEqual([path.stat().st_mode & 0o7777 for path in files], [0o600, 0o600])
+            owned.clear()
+
     def test_prompt(self):
         self.ready()
         for answer in ("n\n", ""):
