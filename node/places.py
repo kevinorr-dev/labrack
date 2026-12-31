@@ -70,7 +70,7 @@ CALLERS = ("command", "app", "pve_host", "archive", "ref", "sha256", "channel", 
 
 
 def words(args):
-    """The command line for a job: these arguments without what only the caller needs, or this command has no flag for."""
+    """The command line for a job: these arguments, without those of the caller alone and of other commands."""
     without = CALLERS if args.command == "up" else CALLERS + settings.NEW_GUEST
     found = [args.command, *([args.app] if args.app else [])]
     for name, value in sorted(vars(args).items()):
