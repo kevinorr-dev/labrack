@@ -35,7 +35,14 @@ rebuild them; a mock doesn't stand in for a check the lab can run.
 
 ## Checks
 
-`bash gate/test.sh` runs every suite, and CI runs the same. It needs Python 3 and Git. Tests use made-up values only.
+`bash gate/test.sh` runs every suite, and CI runs the same. It needs Python 3.13 or newer with its `venv` module, Git
+and `zstd`; no Docker, Ansible or root. Tests use made-up values only.
+
+- The first run downloads the engine's pinned Ansible to `~/.cache/labrack-gate` (`LABRACK_GATE_CACHE` names another
+  place). After that a run needs no network until a pin in `ansible/` changes.
+- One suite is `python3 gate/test-update.py`, and one test of it `python3 gate/test-update.py Update.test_prompt`.
+- [`gate/harness.py`](gate/harness.py) gives a test a whole guest in a temporary directory, with the real `rack` and
+  Ansible. `gate/fake/` stands in for Docker and Mailpit, so real containers are for a `Lab` issue to prove.
 
 A new clone outside Sinew needs the hook and the pattern file set once:
 

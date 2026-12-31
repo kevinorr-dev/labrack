@@ -1,7 +1,8 @@
 # Labrack
 
 Self-hosted apps on Proxmox: `labrack` creates a guest, and the guest installs, updates, backs up and restores its
-own app. Labrack is at its foundation stage and has nothing to install yet.
+own app. The guest's half works: `rack`, with one app, [Mailpit](ansible/roles/email-testing/mailpit/). `labrack`, which
+creates the guest, is not written yet, and there is no release to install.
 
 ## How this repository is worked
 
@@ -42,6 +43,11 @@ restores them, so a change is proved on real hosts before it merges. The cluster
 | Path | What it holds |
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | How to work in this repository |
+| [`bin/rack`](bin/rack) | The command inside a guest: `rack --help` lists what it does |
+| [`bin/rack-engine`](bin/rack-engine) | What `rack` starts: the engine of one release |
+| [`ansible/`](ansible/) | How the engine works, its playbooks, and how to add an app |
+| [`ansible/roles/`](ansible/roles/) | The apps: `<category>/<role>/apps/<app>.yml` |
 | [`gate/`](gate/) | Tests that run on every pull request: `bash gate/test.sh` |
+| [`gate/affected.py`](gate/affected.py) | Which apps the changes between two commits affect |
 | [`.sinew/redact`](.sinew/redact) | Replaces private lab values in text before it is published |
 | [`.githooks/pre-push`](.githooks/pre-push) | Refuses a push whose commits hold a private lab value |
