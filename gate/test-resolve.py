@@ -128,21 +128,43 @@ class Resolve(harness.unittest.TestCase):
         source = {"source": "debian", "url": self.upstream.url, "suite": "stable", "package": "notes"}
         component = {"notes": {key: value for key, value in source.items() if key != "source"} | {"type": "deb"}}
 
-        def publish(*items):
-            text = "\n\n".join(f"Package: {name}\nVersion: {version}\nFilename: pool/x.deb\nSize: 9\nSHA256: {sha}\n"
-                               "Description: a\n Version: 99" for name, version, sha in items)
-            self.upstream.put("/dists/stable/main/binary-amd64/Packages.gz", gzip.compress(text.encode()))
+        a, b = "a" * 64, "b" * 64
+
+        def publish(*items, index="amd64", **changes):
+            stanzas = []
+            for name, version, sha in items:
+                fields = {"Package": name, "Version": version, "Architecture": "amd64", "Filename": "pool/x.deb",
+                          "Size": "9", "SHA256": sha, "Description": "a\n Version: 99"} | changes
+                stanzas.append("\n".join(f"{key}: {value}" for key, value in fields.items() if value is not None))
+            self.upstream.put(f"/dists/stable/main/binary-{index}/Packages.gz",
+                              gzip.compress("\n\n".join(stanzas).encode()))
 
         shuffled = random.Random(1).sample(ordered, len(ordered))
-        publish(*(("notes", version, "a") for version in shuffled), ("notes-extra", "9:9-9", "b"))
+        publish(*(("notes", version, a) for version in shuffled), ("notes-extra", "9:9-9", b))
         found = self.app(source, component)
         self.assertEqual(found["app_version"], "1:0.5-1")
         self.assertEqual(found["artifacts"]["notes"], {
-            "type": "deb", "package": "notes", "version": "1:0.5-1", "sha256": "a"})
-        publish(("notes", "1", "a"), ("notes", "1", "b"))
+            "type": "deb", "package": "notes", "version": "1:0.5-1", "sha256": a})
+        self.assertEqual(found["download_size"], 9)
+        publish(("notes", "1", a), Architecture="all")
+        self.assertEqual(self.app(source, component)["app_version"], "1")
+        publish(("notes", "1", a), index="armhf", Architecture="armhf")
+        self.assertEqual(self.app(source, component, arch="arm")["app_version"], "1")
+        publish(("notes", "1", a), ("notes", "1", b))
         self.refuses("conflicting metadata", upstream=source, components=component)
-        publish(("other", "1", "a"))
+        publish(("other", "1", a))
         self.refuses("has no package notes for amd64", upstream=source, components=component)
+        for text, changes in (("conflicting metadata: notes 1 is for arm64, in the index of amd64",
+                               {"Architecture": "arm64"}),
+                              ("conflicting metadata: notes 1 has a field twice", {"Size": f"9\nSHA256: {b}"}),
+                              ("it has no Architecture", {"Architecture": None}), ("it has no SHA256", {"SHA256": None}),
+                              ("its sha256 is 'a'", {"SHA256": "a"}), ("its sha256 is", {"SHA256": "g" * 64}),
+                              ("it has no Size", {"Size": None}), ("its size is '0'", {"Size": "0"}),
+                              ("its size is '-9'", {"Size": "-9"}), ("it has no Filename", {"Filename": None}),
+                              ("not a Debian version", {"Version": "one two"})):
+            with self.subTest(text, changes=changes):
+                publish(("notes", "1", a), **changes)
+                self.refuses(text, upstream=source, components=component)
 
     def test_engine_release(self):
         release = self.upstream.engine("v0.2.0")

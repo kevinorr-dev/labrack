@@ -16,6 +16,7 @@ from . import Failure, fetch, versions
 GITHUB_API = os.environ.get("LABRACK_GITHUB_API") or "https://api.github.com"
 DOCKER_HUB = os.environ.get("LABRACK_DOCKER_HUB") or "https://registry-1.docker.io"
 ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64", "armv7l": "arm", "i686": "386"}
+DEBIAN = {"arm": "armhf", "386": "i386"}  # Debian's names, where they are others
 MANIFESTS = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
                        "application/vnd.docker.distribution.manifest.list.v2+json",
                        "application/vnd.docker.distribution.manifest.v2+json"))
@@ -176,6 +177,7 @@ class Registry:
 
 def debian_package(source, arch):
     """The newest version of a package in an apt repository, by dpkg's ordering."""
+    arch = DEBIAN.get(arch, arch)
     url = (f"{source['url'].rstrip('/')}/dists/{source['suite']}/{source.get('component', 'main')}"
            f"/binary-{arch}/Packages.gz")
     try:
@@ -186,20 +188,37 @@ def debian_package(source, arch):
         raise Failure(f"{url}: not a gzip package index: {error}") from None
     found = {}
     for stanza in text.split("\n\n"):
-        fields = dict(re.findall(r"^([A-Za-z0-9-]+):[ \t]*(.*)$", stanza, re.M))
-        if fields.get("Package") != source["package"]:
+        given = re.findall(r"^([A-Za-z0-9-]+):[ \t]*(.*?)[ \t\r]*$", stanza, re.M)
+        fields = dict(given)
+        if ("Package", source["package"]) not in given:
             continue
         try:
-            item = {"version": fields["Version"], "sha256": fields["SHA256"], "size": int(fields["Size"]),
-                    "filename": fields["Filename"]}
-            versions.debian_compare(item["version"], "0")  # refuses what is not a version
+            item = _debian_item(fields)
         except (KeyError, ValueError) as error:
-            raise Failure(f"{url}: package {source['package']} is malformed: {error}") from None
+            problem = f"it has no {error.args[0]}" if isinstance(error, KeyError) else error
+            raise Failure(f"{url}: package {source['package']} is malformed: {problem}") from None
+        if len(fields) != len(given):
+            raise Failure(f"{url}: conflicting metadata: {source['package']} {item['version']} has a field twice")
+        if item["architecture"] not in (arch, "all"):
+            raise Failure(f"{url}: conflicting metadata: {source['package']} {item['version']} is for "
+                          f"{item['architecture']}, in the index of {arch}")
         if found.setdefault(item["version"], item) != item:
             raise Failure(f"{url}: conflicting metadata: {source['package']} {item['version']} is listed twice")
     if not found:
         raise Failure(f"{url}: has no package {source['package']} for {arch}")
     return found[max(found, key=versions.debian_key)]
+
+
+def _debian_item(fields):
+    """What a pin needs from a package's stanza. Raises KeyError or ValueError for what is missing or invalid."""
+    item = {"version": fields["Version"], "architecture": fields["Architecture"], "sha256": fields["SHA256"],
+            "size": fields["Size"], "filename": fields["Filename"]}
+    versions.debian_compare(item["version"], "0")  # refuses what is not a version
+    for key, pattern in (("architecture", r"[a-z0-9][a-z0-9-]*"), ("sha256", r"[0-9a-f]{64}"),
+                         ("size", r"[1-9][0-9]*"), ("filename", r"\S+")):
+        if not re.fullmatch(pattern, item[key]):
+            raise ValueError(f"its {key} is {item[key]!r}")
+    return item | {"size": int(item["size"])}
 
 
 def app(upstream, components, arch=None):
