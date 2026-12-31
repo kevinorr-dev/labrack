@@ -123,6 +123,9 @@ def main(args):
     if verb is None or "-h" in args or "--help" in args:
         run(command_for(newest_engine(), args or ["--help"]))
     app, instance = option(args, "--app"), option(args, "--instance")
+    for name, value in (("--app", app), ("--instance", instance)):
+        if value == "":  # most likely an unset variable, which must not stand for the only or the default instance
+            fail(f"{name} is empty: name one, or leave {name} out")
     known = sorted(path.parent for path in (OPT / "apps").glob("*/*/state.json"))
     if verb == "status":
         chosen = [path for path in known if app in (None, path.parent.name) and instance in (None, path.name)]
@@ -141,7 +144,7 @@ def main(args):
         if matching:
             app, instance = matching[0].parent.name, matching[0].name
             args = with_names(args, matching[0])
-    release = engine_of(app, instance or "default") if app else None
+    release = engine_of(app, "default" if instance is None else instance) if app else None
     if release is None:
         if verb not in ("install", "restore", "prepare"):
             fail(f"no app instance {app or '*'}/{instance or 'default'}")

@@ -94,6 +94,14 @@ class Shim(unittest.TestCase):
         self.refuses("can't be read", "update")
         self.refuses("is not a name", "update", "--app", "../x")
 
+    def test_refuses_an_empty_name(self):
+        self.state()
+        for verb in ("install", "status", "update", "restore", "remove"):
+            for name in ("--app", "--instance"):
+                self.refuses(f"{name} is empty", verb, f"{name}=")
+                self.refuses(f"{name} is empty", verb, name, "")
+        self.refuses("--instance is empty", "remove", "--app", "mailpit", "--instance=", "--purge-data")
+
     def shim(self, version, schemas):
         text = SHIM.read_text()
         changed = text.replace("SHIM_VERSION = 1 ", f"SHIM_VERSION = {version} ").replace(

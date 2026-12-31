@@ -927,7 +927,8 @@ def arguments():
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
 
     def add(name, run, text):
-        command = commands.add_parser(name, help=text, description=text)
+        # bin/rack knows only the full names of options, so a shortened one would say something else to each.
+        command = commands.add_parser(name, help=text, description=text, allow_abbrev=False)
         command.set_defaults(run=run)
         command.add_argument("--app", help="app ID; not needed when the guest has one instance")
         command.add_argument("--instance", help="instance name (default: default)")
@@ -960,6 +961,9 @@ def arguments():
 
 def main():
     args = arguments().parse_args()
+    for name in ("app", "instance", "output"):
+        if getattr(args, name, None) == "":  # most likely an unset variable, which must not stand for the default
+            raise Failure(f"--{name} is empty: give a value, or leave --{name} out")
     os.umask(0o077)
     if args.command != "status" and not getattr(args, "check", False):
         runtime.ensure(ENGINE)
@@ -980,7 +984,7 @@ def main():
         args.app = bundle.read(Path(args.bundle).absolute())["app"]
     if not args.app:
         raise Failure("name the app with --app")
-    inst = Instance(args.app, args.instance or "default")
+    inst = Instance(args.app, "default" if args.instance is None else args.instance)
     release = (inst.state or {}).get("engine_release") or RELEASE
     if release != RELEASE:
         other = paths.ENGINES / release / "bin/rack-engine"

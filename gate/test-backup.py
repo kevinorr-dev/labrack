@@ -216,6 +216,27 @@ class Backup(harness.GuestCase):
         self.assertEqual((self.guest.containers(), self.guest.dir().exists()), ({}, False))
         self.fails(self.guest.rack("remove", "--app", "mailpit"), "no app instance mailpit/default")
 
+    def test_an_empty_or_shortened_name_is_not_the_default_instance(self):
+        """`--instance="$NAME"` with NAME unset must not reach another instance, through rack or its engine."""
+        self.ready()
+        self.ok(self.guest.rack("backup"))
+        before, containers = self.guest.tree(), self.guest.containers()
+        engine = [harness.PYTHON, self.guest.engine / "bin/rack-engine"]
+        for flags, text in ((["--app", "mailpit", "--instance="], "--instance is empty"),
+                            (["--app", "mailpit", "--instance", ""], "--instance is empty"),
+                            (["--instance="], "--instance is empty"), (["--app="], "--app is empty"),
+                            (["--app", "", "--instance", "default"], "--app is empty"),
+                            (["--inst=two"], "unrecognized arguments"),
+                            (["--app", "mailpit", "--inst", "two"], "unrecognized arguments")):
+            for command in ([self.guest.shim], engine):
+                with self.subTest(flags, command=command[-1].name):
+                    self.fails(self.guest.run(*command, "remove", "--purge-data", *flags), text)
+                    self.assertEqual((self.guest.tree(), self.guest.containers()), (before, containers))
+        self.fails(self.guest.rack("restore", self.guest.bundles()[0], "--app="), "--app is empty")
+        self.fails(self.guest.rack("backup", "--output="), "--output is empty")
+        self.assertEqual(self.guest.tree(), before)
+        self.serves("v1.0.0", "before")
+
     def test_a_removal_that_fails_or_is_interrupted(self):
         self.ready()
         self.guest.set("faults", [{"match": "^rm|compose .* (down|rm)", "do": "fail"}])
