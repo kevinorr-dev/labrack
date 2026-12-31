@@ -1,45 +1,27 @@
-#!/usr/bin/env python3
 """Every app in the catalog: one manifest for each ID, a valid manifest, and a role that Ansible accepts and renders.
 
 `problems()` does the checks. The suite runs it on this checkout, which must have none, and on copies broken in one way
 each, where it must say what is wrong. An app's own cases are in its role's tests/<app>.yml.
 """
-import importlib.machinery
-import importlib.util
-import json
+import functools
 import os
 import re
 import shutil
-import subprocess
+import sys
 import tempfile
+import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
-import harness
-
-TEMP = tempfile.TemporaryDirectory()
-PREFIX = Path(TEMP.name).resolve()
-os.environ["LABRACK_PREFIX"] = str(PREFIX)
-
-import yaml  # noqa: E402
-from labrack import Failure, manifest, runtime  # noqa: E402
-
-LOADER = importlib.machinery.SourceFileLoader("rack_engine", str(harness.ROOT / "bin/rack-engine"))
-rack_engine = importlib.util.module_from_spec(importlib.util.spec_from_loader("rack_engine", LOADER))
-LOADER.exec_module(rack_engine)
+import yaml
+from fake import compose
+from labrack import Failure, manifest, paths
+from labrack.instance import Instance
+from unit.guest import MAILPIT, ROOT
 
 ROLE_FILES = ["README.md", "defaults/main.yml", "tasks/main.yml", "tasks/docker.yml", "tasks/backup.yml",
               "tasks/restore.yml", "templates/docker-compose.yml.j2"]
-MAILPIT = "ansible/roles/email-testing/mailpit"
-RENDER = """
-- hosts: localhost
-  tasks:
-    - ansible.builtin.include_role:
-        name: "{{ labrack_role }}"
-      vars:
-        labrack_state: present
-        labrack_restart: "{{ item }}"
-      loop: ["no", unless-stopped]
-"""
 
 
 def problems(engine):
@@ -65,66 +47,78 @@ def problems(engine):
     return found
 
 
+@functools.cache
+def ansible():
+    """The parts of Ansible that parse a playbook, set up as rack-engine runs it."""
+    home = tempfile.mkdtemp()
+    unittest.addModuleCleanup(shutil.rmtree, home)
+    settings = {"ANSIBLE_CONFIG": str(ROOT / "ansible/ansible.cfg"), "ANSIBLE_HOME": home,
+                "ANSIBLE_COLLECTIONS_PATH": str(Path(sys.prefix).parent / "collections")}
+    # While it loads, it runs ldconfig to find a C library and, on some builds of Python, ip to find a MAC address, and
+    # one of its libraries tries the network.
+    with patch.dict(os.environ, settings), patch("ctypes.util.find_library", return_value=None), \
+            patch("uuid.getnode", return_value=1), patch("socket.getaddrinfo", return_value=[]):
+        from ansible.errors import AnsibleError
+        from ansible.inventory.manager import InventoryManager
+        from ansible.parsing.dataloader import DataLoader
+        from ansible.playbook import Playbook
+        from ansible.playbook.play import Play
+        from ansible.plugins.loader import init_plugin_loader
+        from ansible.vars.manager import VariableManager
+        init_plugin_loader([])
+    return SimpleNamespace(AnsibleError=AnsibleError, DataLoader=DataLoader, InventoryManager=InventoryManager,
+                           Play=Play, Playbook=Playbook, VariableManager=VariableManager)
+
+
 def syntax(engine):
     """Every playbook, shared task file and role task file as Ansible parses it, with its modules looked up."""
-    tasks = [{"ansible.builtin.import_tasks": str(path)} for path in sorted((engine / "ansible/tasks").glob("*.yml"))]
-    for path in sorted((engine / "ansible/roles").glob("*/*/tasks/*.yml")):
-        tasks.append({"ansible.builtin.import_role": {"name": str(path.parent.parent), "tasks_from": path.stem}})
-    everything = engine / "ansible/playbooks/gate-everything.yml"
-    everything.write_text(json.dumps([{"hosts": "localhost", "tasks": tasks}]))
-    names = dict.fromkeys(("labrack_app", "labrack_instance", "labrack_step"), "x")
-    env = {**os.environ, "ANSIBLE_CONFIG": str(engine / "ansible/ansible.cfg"), "ANSIBLE_HOME": str(PREFIX / "home"),
-           "ANSIBLE_COLLECTIONS_PATH": str(harness.RUNTIME / "collections"), "PYTHONWARNINGS": "ignore"}
-    books = sorted((engine / "ansible/playbooks").glob("*.yml"))
-    done = subprocess.run([harness.PYTHON, "-m", "ansible", "playbook", "--syntax-check", "-e", json.dumps(names),
-                           *books], env=env, capture_output=True, text=True)
-    everything.unlink()
-    return [f"ansible-playbook --syntax-check: {done.stdout[-1500:]}{done.stderr[-1500:]}"] if done.returncode else []
+    parts = ansible()
+    loader = parts.DataLoader()
+    variables = parts.VariableManager(loader, parts.InventoryManager(loader, sources=["localhost,"]))
+    variables.extra_vars.update(dict.fromkeys(("labrack_app", "labrack_instance", "labrack_step"), "x"))
+    options, found = {"variable_manager": variables, "loader": loader}, []
+    parse = {path: lambda path=path: parts.Playbook.load(str(path), **options)
+             for path in sorted((engine / "ansible/playbooks").glob("*.yml"))}
+    for path in [*sorted((engine / "ansible/tasks").glob("*.yml")),
+                 *sorted((engine / "ansible/roles").glob("*/*/tasks/*.yml"))]:
+        role = {"name": str(path.parent.parent), "tasks_from": path.stem}
+        task = {"import_role": role} if "roles" in path.relative_to(engine).parts else {"import_tasks": str(path)}
+        play = {"name": "gate", "hosts": "localhost", "tasks": [task]}
+        parse[path] = lambda play=play: parts.Play().load(play, **options).compile()
+    for path, load in parse.items():
+        try:
+            load()
+        except parts.AnsibleError as error:
+            found.append(f"{path.relative_to(engine)}: Ansible refuses it: {error}")
+    return found
 
 
 def renders(engine, path):
     app, role = path.stem, path.parent.parent
-    where = f"{role.relative_to(engine)}/tests/{app}.yml"
+    where, found = f"{role.relative_to(engine)}/tests/{app}.yml", []
     try:
         cases = yaml.safe_load((role / f"tests/{app}.yml").read_text())
         assert cases and all(case["name"] for case in cases)
     except (OSError, yaml.YAMLError, AssertionError, TypeError, KeyError) as error:
         return [f"{where}: must list cases that each have a name: {error!r}"]
-    playbook = engine / "ansible/playbooks/gate-render.yml"
-    playbook.write_text(RENDER)
-    found = []
-    for number, case in enumerate(cases):
-        inst = rack_engine.Instance(app, f"case-{number}")
-        inst.dir.mkdir(parents=True)
-        for name in ("settings", "secrets"):
-            (inst.dir / f"{name}.yml").write_text(yaml.safe_dump(case.get(name) or {}))
-        described = manifest.load(engine, app)[0]
-        artifacts = {name: {"type": "oci", "image": item["image"], "tag": "v1.2.3", "digest": "sha256:" + "0" * 64}
-                     for name, item in described["components"].items() if item["type"] == "oci"}
-        try:
-            variables = inst.variables(engine, "v1.2.3", artifacts)
-            inst.play("gate-render", "render", engine, log=False,
-                      **variables | {"labrack_tasks": str(harness.ROOT / "gate/render")})
+    described = manifest.load(engine, app)[0]
+    artifacts = {name: {"type": "oci", "image": item["image"], "tag": "v1.2.3", "digest": "sha256:" + "0" * 64}
+                 for name, item in described["components"].items() if item["type"] == "oci"}
+    with tempfile.TemporaryDirectory() as work, patch.object(paths, "APPS", Path(work)):
+        for number, case in enumerate(cases):
+            inst = Instance(app, f"case-{number}", engine, None)
+            inst.dir.mkdir(parents=True)
+            for name in ("settings", "secrets"):
+                (inst.dir / f"{name}.yml").write_text(yaml.safe_dump(case.get(name) or {}))
             for restart in ("no", "unless-stopped"):
-                text = (inst.dir / f"{restart}.yml").read_text()
-                problem = rendered(text, restart, described, variables, inst.dir, case)
+                try:
+                    variables = inst.variables(engine, "v1.2.3", artifacts)
+                    text = compose.render(role, variables | {"labrack_restart": restart} | (case.get("facts") or {}))
+                    problem = rendered(compose.load(text), restart, described, variables, inst.dir, case)
+                except Failure as error:
+                    problem = [str(error)]
                 found += [f"{where}: {case['name']}: restart {restart}: {line}" for line in problem]
-        except Failure as error:
-            found.append(f"{where}: {case['name']}: {error}")
-        shutil.rmtree(inst.dir)
-    playbook.unlink()
     return found
-
-
-def expanded(value):
-    """A Compose value as Compose reads it: $$ is a $, and a lone $ would be a variable."""
-    if isinstance(value, dict):
-        return {key: expanded(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [expanded(item) for item in value]
-    if isinstance(value, str) and "$" in value.replace("$$", ""):
-        raise Failure(f"Compose would expand the $ in {value!r}; use the compose_string filter")
-    return value.replace("$$", "$") if isinstance(value, str) else value
 
 
 def strings(value):
@@ -142,14 +136,10 @@ def missing(expected, actual, where=""):
     return [] if expected == actual else [f"{where[1:]} is {actual!r}, not {expected!r}"]
 
 
-def rendered(text, restart, described, variables, directory, case):
+def rendered(composed, restart, described, variables, directory, case):
     """What is wrong with a rendered Compose file, by the rules every app shares and by the case."""
-    try:
-        compose = expanded(yaml.load(text, manifest._Loader))
-        services = compose["services"].values()
-    except (yaml.YAMLError, AttributeError, KeyError, TypeError) as error:
-        return [f"is not a Compose file: {error!r}"]
-    found = missing(case.get("expect") or {}, compose)
+    services = composed["services"].values()
+    found = missing(case.get("expect") or {}, composed)
     images = {f"{item['image']}:{item['tag']}@{item['digest']}" for item in variables["labrack_artifacts"].values()}
     if {service.get("image") for service in services} != images:
         found.append("its images are not the pinned artifacts")
@@ -166,35 +156,18 @@ def rendered(text, restart, described, variables, directory, case):
         if (str(directory / "data" / name), target) not in volumes:
             found.append(f"volume {name} is not mounted at {target}")
     for name, value in (case.get("secrets") or {}).items():
-        if any(value in text for text in strings(compose)):
+        if any(value in text for text in strings(composed)):
             found.append(f"holds the value of secret {name}")
     return found
 
 
-class Catalog(harness.unittest.TestCase):
+class Catalog(unittest.TestCase):
     maxDiff = None
 
-    def test_variables_reach_ansible_as_they_are(self):
-        given = {"a": "", "b": "1.10", "c": "yes", "d": "{{ 1 + 1 }}", "e": 5, "f": None, "g": True, "h": "~",
-                 "i": {"{{ k }}": ["", "0x10", "{% raw %}", "é \U0001f600 \x7f \u2028 \\u0041 \" ' # : $"]}}
-        file, book = Path(TEMP.name) / "vars.yml", Path(TEMP.name) / "book.yml"
-        file.write_text(rack_engine.untemplated({"given": given}))
-        copy = {"content": "{{ given | to_json }}", "dest": f"{TEMP.name}/out", "mode": "0600"}
-        book.write_text(json.dumps([{"hosts": "localhost", "gather_facts": False,
-                                     "tasks": [{"ansible.builtin.copy": copy}]}]))
-        done = subprocess.run([harness.PYTHON, "-m", "ansible", "playbook", "-e", f"@{file}", book],
-                              env={**os.environ, "ANSIBLE_HOME": f"{TEMP.name}/home"}, capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(json.loads((Path(TEMP.name) / "out").read_text()), given)
-
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.engine = harness.copy_engine(Path(temp.name).resolve() / "v0.1.0")
-        (PREFIX / "opt/labrack/runtime").mkdir(parents=True, exist_ok=True)
-        link = runtime.path(self.engine)
-        if not link.exists():
-            link.symlink_to(harness.RUNTIME)
+        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.engine = self.temp / "v0.1.0"
+        shutil.copytree(ROOT / "ansible", self.engine / "ansible", ignore=shutil.ignore_patterns("plugins"))
 
     def edit(self, name, old, new):
         path = self.engine / name
@@ -250,7 +223,7 @@ class Catalog(harness.unittest.TestCase):
 
     def test_tasks_ansible_refuses(self):
         self.edit(f"{MAILPIT}/tasks/restore.yml", "labrack_sqlite_check:", "labrack_no_such_module:")
-        self.reports("--syntax-check", "labrack_no_such_module")
+        self.reports(f"{MAILPIT}/tasks/restore.yml: Ansible refuses it", "labrack_no_such_module")
 
     def test_templates_that_break(self):
         template = self.engine / MAILPIT / "templates/docker-compose.yml.j2"
@@ -283,7 +256,7 @@ class Catalog(harness.unittest.TestCase):
                 manifest.find(self.engine, app)
 
     def test_settings_and_secrets(self):
-        described, file = manifest.load(self.engine, "mailpit")[0], Path(TEMP.name) / "file.yml"
+        described, file = manifest.load(self.engine, "mailpit")[0], self.temp / "file.yml"
         for text, problem in [("http_port: '80'", "http_port must be a port"), ("http_port: true", "must be a port"),
                               ("http_port: 1025", "http_port and smtp_port are both 1025"),
                               ("max_messages: -1", "max_messages must be from 0"),
@@ -305,7 +278,3 @@ class Catalog(harness.unittest.TestCase):
                 with self.assertRaises(Failure) as caught:
                     manifest.secrets(described, file)
                 self.assertNotIn("hunter2", str(caught.exception))
-
-
-if __name__ == "__main__":
-    harness.main()

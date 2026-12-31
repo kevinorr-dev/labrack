@@ -25,7 +25,7 @@ def check(engine):
                       "update to an engine in between first")
 
 
-def install(release, operation_id):
+def install(release, operation_id, web, ansible):
     """Download, verify and unpack a release, unless it is there. Returns its directory."""
     final = paths.ENGINES / release["release"]
     if not final.exists():
@@ -33,7 +33,7 @@ def install(release, operation_id):
         shutil.rmtree(temp, ignore_errors=True)
         temp.mkdir(0o755, parents=True)
         try:
-            fetch.download(release["url"], temp / "archive", release["sha256"], release["size"])
+            fetch.download(web, release["url"], temp / "archive", release["sha256"], release["size"])
             with tarfile.open(temp / "archive") as tar:
                 tar.extractall(temp / "tree", filter="data")
             tops = list((temp / "tree").iterdir())
@@ -54,7 +54,7 @@ def install(release, operation_id):
         finally:
             shutil.rmtree(temp, ignore_errors=True)
     check(final)
-    runtime.ensure(final)
+    ansible.ensure(final)
     return final
 
 

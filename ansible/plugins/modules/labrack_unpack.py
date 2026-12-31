@@ -3,22 +3,15 @@
 import os
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.labrack import Failure, bundle, place
+from ansible.module_utils.labrack import Failure, bundle
 
 
 def main():
     module = AnsibleModule({"path": {"type": "str", "required": True}, "dest": {"type": "str", "required": True},
                             "app": {"type": "str", "required": True}, "sha256": {"type": "str"}})
-    path, dest = module.params["path"], module.params["dest"]
+    dest = module.params["dest"]
     try:
-        if module.params["sha256"] and bundle.digest(path) != module.params["sha256"]:
-            raise Failure(f"{path}: SHA-256 is not the one recorded when it was written")
-        if os.path.lexists(dest):
-            place.remove(dest)
-        meta = bundle.read(path, dest)
-        if meta["app"] != module.params["app"]:
-            place.remove(dest)
-            raise Failure(f"{path}: is a backup of {meta['app']}, not {module.params['app']}")
+        meta = bundle.unpack(module.params["path"], dest, module.params["app"], module.params["sha256"], bundle.Zstd())
     except (Failure, OSError) as error:
         module.fail_json(msg=str(error))
     unpacked = os.path.join(dest, "data")

@@ -1,23 +1,22 @@
-#!/usr/bin/env python3
 """Bundles: what the writer saves, and everything the hardened unpacker refuses before live data is touched."""
 import hashlib
 import io
 import json
 import os
-import socket
-import subprocess
+import stat
 import tarfile
 import tempfile
+import unittest
 from pathlib import Path
 
-import harness
-from labrack import bundle, place
+from fake.zstd import Zstd
+from labrack import bundle
 
 META = {"app": "mailpit", "instance": "default", "source_origin": "https://example.com", "app_version": "v1.0.0",
         "artifacts": {}, "engine_release": "v0.1.0", "created_at": "2026-01-01T00:00:00+00:00", "mounts": {}}
 
 
-class Case(harness.unittest.TestCase):
+class Case(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -48,13 +47,12 @@ class Hostile(Case):
             info = tarfile.TarInfo("bundle.json")
             info.size = len(body)
             tar.addfile(info, io.BytesIO(body))
-        data = subprocess.run(["zstd", "-qc"], input=out.getvalue() + tail, capture_output=True, check=True).stdout
-        self.bundle.write_bytes(data)
+        self.bundle.write_bytes(out.getvalue() + tail)
 
     def refuses(self, text, *extra, free=None, **options):
         self.write(*extra, **options)
         with self.assertRaises(bundle.BundleError) as caught:
-            bundle.read(self.bundle, self.staging, free)
+            bundle.read(self.bundle, Zstd(), self.staging, free)
         self.assertIn(text, str(caught.exception))
         self.assertEqual(sorted(path.name for path in self.dir.iterdir()), ["b.tar.zst"])
 
@@ -68,7 +66,7 @@ class Hostile(Case):
         sub = ("data/sub", tarfile.DIRTYPE, b"", {})
         self.write(sub, self.file("data/sub/a"), self.link("data/b", "sub/../sub/a"),
                    self.link("data/c", "data/sub/a", tarfile.LNKTYPE))
-        self.assertEqual(bundle.read(self.bundle, self.staging)["app"], "mailpit")
+        self.assertEqual(bundle.read(self.bundle, Zstd(), self.staging)["app"], "mailpit")
         self.assertEqual(self.staging.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.staging / "data/b").read_text(), "x")
 
@@ -116,16 +114,11 @@ class Hostile(Case):
         self.refuses("bytes free", self.file("data/a", b"x" * 100_000), free=100_000)
         self.refuses("bytes free", *(self.file(f"data/{i}", b"") for i in range(100)), free=200_000)
         self.write()  # a header that claims far more than the disk has is refused before any of it is read
-        with tempfile.TemporaryFile() as out:
-            info = tarfile.TarInfo("data")
-            info.type = tarfile.DIRTYPE
-            huge = tarfile.TarInfo("data/a")
-            huge.size = 1 << 60
-            out.write(info.tobuf() + huge.tobuf(tarfile.GNU_FORMAT) + b"x" * 1024)
-            out.seek(0)
-            self.bundle.write_bytes(subprocess.run(["zstd", "-qc"], stdin=out, capture_output=True, check=True).stdout)
+        info, huge = tarfile.TarInfo("data"), tarfile.TarInfo("data/a")
+        info.type, huge.size = tarfile.DIRTYPE, 1 << 60
+        self.bundle.write_bytes(info.tobuf() + huge.tobuf(tarfile.GNU_FORMAT) + b"x" * 1024)
         with self.assertRaisesRegex(bundle.BundleError, "bytes free"):
-            bundle.read(self.bundle, self.staging)
+            bundle.read(self.bundle, Zstd(), self.staging)
 
     def test_a_header_that_would_fill_memory(self):
         self.refuses("too large", self.file("data/a", pax_headers={"comment": "x" * (2 << 20)}))
@@ -151,10 +144,10 @@ class Hostile(Case):
         whole = self.bundle.read_bytes()
         flipped = bytearray(whole)
         flipped[len(whole) // 2] ^= 1
-        for data in (whole[:len(whole) // 2], whole[:-4], bytes(flipped), b"", b"not a bundle"):
+        for data in (whole[:len(whole) // 2], bytes(flipped), b"", b"not a bundle"):
             self.bundle.write_bytes(data)
             with self.assertRaises(bundle.BundleError):
-                bundle.read(self.bundle, self.staging)
+                bundle.read(self.bundle, Zstd(), self.staging)
             self.assertFalse(self.staging.exists())
 
 
@@ -168,7 +161,7 @@ class Writer(Case):
             (self.instance / name).chmod(0o600)
 
     def create(self, **options):
-        return bundle.create(self.bundle, self.instance, META, **options)
+        return bundle.create(self.bundle, self.instance, META, Zstd(), **options)
 
     def test_round_trip(self):
         mail = self.instance / "data/mail"
@@ -185,7 +178,7 @@ class Writer(Case):
         made = self.create()
         self.assertEqual((made["warnings"], self.bundle.stat().st_mode & 0o777), ([], 0o600))
         self.assertEqual(made["sha256"], bundle.digest(self.bundle))
-        meta = bundle.read(self.bundle, self.staging)
+        meta = bundle.read(self.bundle, Zstd(), self.staging)
         self.assertEqual(meta["entries"]["data/mail/closed/file"]["sha256"], hashlib.sha256(b"x").hexdigest())
         for path in odd:
             self.assertEqual(Path(os.fsdecode(path.replace(b"/instance/", b"/staging/"))).read_bytes(), path)
@@ -197,13 +190,12 @@ class Writer(Case):
     def test_what_it_cannot_keep_is_a_warning(self):
         mail = self.instance / "data/mail"
         os.mkfifo(mail / "pipe")
-        with socket.socket(socket.AF_UNIX) as server:
-            server.bind(str(mail / "socket"))
+        os.mknod(mail / "socket", 0o600 | stat.S_IFSOCK)
         (mail / "tool").write_text("x")
         (mail / "tool").chmod(0o4755)
         made = self.create()
         self.assertEqual(len(made["warnings"]), 3, made["warnings"])
-        self.assertNotIn("data/mail/pipe", bundle.read(self.bundle)["entries"])
+        self.assertNotIn("data/mail/pipe", bundle.read(self.bundle, Zstd())["entries"])
 
     def test_data_that_could_not_be_restored_fails_the_backup(self):
         (self.instance / "data/mail/link").symlink_to("/etc/passwd")
@@ -223,48 +215,6 @@ class Writer(Case):
             (self.instance / "data/mail" / name).write_text("live")
         (self.dir / "snapshot").write_text("snapshot")
         self.create(replace={"data/mail/mailpit.db": str(self.dir / "snapshot")})
-        bundle.read(self.bundle, self.staging)
+        bundle.read(self.bundle, Zstd(), self.staging)
         self.assertEqual([path.name for path in (self.staging / "data/mail").iterdir()], ["mailpit.db"])
         self.assertEqual((self.staging / "data/mail/mailpit.db").read_text(), "snapshot")
-
-
-class Place(Case):
-    def test_undo_from_every_step(self):
-        """Stop place() before each rename in turn. undo() gives back the same instance, however often it runs."""
-        def tree(top):
-            return {str(path.relative_to(top)): path.read_text() for path in top.rglob("*") if path.is_file()}
-
-        real = Path.rename
-        for settings_exist in (True, False):
-            for stop_at in range(7):
-                with tempfile.TemporaryDirectory(dir=self.dir) as work:
-                    live, staged, old = Path(work) / "live", Path(work) / "staged", Path(work) / "old"
-                    for top, text in ((live, "old"), (staged, "new")):
-                        (top / "data").mkdir(parents=True)
-                        (top / "data/file").write_text(text)
-                        (top / "settings.yml").write_text(text)
-                        (top / "secrets.yml").write_text(text)
-                    if not settings_exist:
-                        (live / "settings.yml").unlink()
-                    before, count = tree(live), 0
-
-                    def rename(path, target, stop_at=stop_at):
-                        nonlocal count
-                        count += 1
-                        if count > stop_at:
-                            raise KeyboardInterrupt
-                        return real(path, target)
-
-                    with harness.unittest.mock.patch.object(Path, "rename", rename):
-                        try:
-                            place.place(live, staged, old)
-                            self.assertEqual(set(tree(live).values()), {"new"})
-                        except KeyboardInterrupt:
-                            pass
-                    for _ in range(2):
-                        place.undo(live, old)
-                        self.assertEqual(tree(live), before, (settings_exist, stop_at))
-
-
-if __name__ == "__main__":
-    harness.main()

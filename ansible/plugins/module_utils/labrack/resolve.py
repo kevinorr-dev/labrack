@@ -57,7 +57,7 @@ def newest(tags, source):
     return top[0], sorted(tag for tag in tags if versions.semver(tag) is None)
 
 
-def github_release(repository):
+def github_release(web, repository):
     """The newest stable release of owner/name: its tag, every listing of it, and the ignored tags.
 
     A release is listed twice when the list moves while its pages are read.
@@ -65,7 +65,7 @@ def github_release(repository):
     source = f"GitHub releases of {repository}"
     url = f"{GITHUB_API}/repos/{repository}/releases?per_page=100"
     found, tags = {}, {}  # the listings of each tag, and the tag of each release ID
-    for page, releases in _pages(url, _github_get):
+    for page, releases in _pages(url, lambda page: _github_get(web, page)):
         if not isinstance(releases, list):
             raise Failure(f"{page}: expected a list of releases")
         for release in releases:
@@ -88,9 +88,9 @@ def github_release(repository):
     return tag, found[tag], ignored
 
 
-def _github_get(url):
+def _github_get(web, url):
     try:
-        return fetch.get(url, {"Accept": "application/vnd.github+json"})
+        return fetch.get(web, url, {"Accept": "application/vnd.github+json"})
     except urllib.error.HTTPError as error:
         raise Failure(f"{url}: HTTP {error.code} {error.reason}") from None
 
@@ -110,7 +110,8 @@ def _verify(url, body, claims, source, sizes=()):
 class Registry:
     """The read side of one image repository, such as docker.io/axllent/mailpit."""
 
-    def __init__(self, image):
+    def __init__(self, web, image):
+        self.web = web
         host, _, self.name = image.partition("/")
         if not self.name or not ("." in host or ":" in host):
             raise Failure(f"image {image} must start with its registry, such as docker.io/")
@@ -127,7 +128,7 @@ class Registry:
             if self.token:
                 headers["Authorization"] = f"Bearer {self.token}"
             try:
-                return fetch.get(url, headers)
+                return fetch.get(self.web, url, headers)
             except urllib.error.HTTPError as error:
                 challenge = error.headers.get("WWW-Authenticate") or ""
                 if self.token or not challenge.lower().startswith("bearer "):
@@ -143,7 +144,7 @@ class Registry:
         query = {key: fields[key] for key in ("service", "scope") if key in fields}
         url = f"{realm}{'&' if '?' in realm else '?'}{urlencode(query)}" if query else realm
         try:
-            answer = fetch.parse(url, fetch.get(url)[0])
+            answer = fetch.parse(url, fetch.get(self.web, url)[0])
         except urllib.error.HTTPError as error:
             raise Failure(f"{url}: HTTP {error.code} {error.reason}") from None
         token = answer.get("token") or answer.get("access_token") if isinstance(answer, dict) else None
@@ -253,13 +254,13 @@ def _bytes(size):
     return size
 
 
-def debian_package(source, arch):
+def debian_package(web, source, arch):
     """The newest version of a package in an apt repository, by dpkg's ordering."""
     arch = DEBIAN.get(arch, arch)
     url = (f"{source['url'].rstrip('/')}/dists/{source['suite']}/{source.get('component', 'main')}"
            f"/binary-{arch}/Packages.gz")
     try:
-        text = gzip.decompress(fetch.get(url)[0]).decode()
+        text = gzip.decompress(fetch.get(web, url)[0]).decode()
     except urllib.error.HTTPError as error:
         raise Failure(f"{url}: HTTP {error.code} {error.reason}") from None
     except (OSError, EOFError, ValueError) as error:
@@ -304,25 +305,25 @@ def _debian_item(fields):
     return item | {"size": int(item["size"])}
 
 
-def app(upstream, components, arch=None):
+def app(web, upstream, components, arch=None):
     """The newest stable version of an app and its pinned components."""
     arch = arch or architecture()
     upstream = {"source": "github", "repository": upstream} if isinstance(upstream, str) else upstream
     ignored = []
     if upstream["source"] == "github":
-        version, _, ignored = github_release(upstream["repository"])
+        version, _, ignored = github_release(web, upstream["repository"])
     elif upstream["source"] == "oci":
-        version, _ = newest(Registry(upstream["image"]).tags(), f"image {upstream['image']}")
+        version, _ = newest(Registry(web, upstream["image"]).tags(), f"image {upstream['image']}")
     else:
-        version = debian_package(upstream, arch)["version"]
+        version = debian_package(web, upstream, arch)["version"]
     artifacts, size = {}, 0
     for name, component in components.items():
         if component["type"] == "oci":
             tag = component["tag"].replace("{version}", version).replace("{number}", version.removeprefix("v"))
-            digest, bytes_ = Registry(component["image"]).pin(tag, arch)
+            digest, bytes_ = Registry(web, component["image"]).pin(tag, arch)
             artifacts[name] = {"type": "oci", "image": component["image"], "tag": tag, "digest": digest}
         else:
-            package = debian_package(component, arch)
+            package = debian_package(web, component, arch)
             bytes_ = package["size"]
             artifacts[name] = {"type": "deb", "package": component["package"], "version": package["version"],
                                "sha256": package["sha256"]}
@@ -347,16 +348,16 @@ def _asset(source, listings, name):
     return found[0]
 
 
-def engine(repository):
+def engine(web, repository):
     """The newest production release of Labrack, with the digest its SHA256SUMS gives the archive."""
-    tag, listings, _ = github_release(repository)
+    tag, listings, _ = github_release(web, repository)
     source, archive = f"release {tag} of {repository}", f"labrack-{tag}.tar.gz"
     try:
         asset, listed = _asset(source, listings, archive), _asset(source, listings, "SHA256SUMS")
         url, size, stated = asset["browser_download_url"], _bytes(asset["size"]), asset["digest"]
         if not isinstance(url, str) or not isinstance(listed["browser_download_url"], str):
             raise ValueError("an asset has no browser_download_url")
-        body = _github_get(listed["browser_download_url"])[0]
+        body = _github_get(web, listed["browser_download_url"])[0]
         _verify(listed["browser_download_url"], body, [listed["digest"]], "GitHub",
                 [] if listed["size"] is None else [listed["size"]])
         sums = body.decode()

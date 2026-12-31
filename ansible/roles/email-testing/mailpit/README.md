@@ -31,5 +31,5 @@ SQLite's own online backup.
 
 ## Tests
 
-[`tests/mailpit.yml`](tests/mailpit.yml) has the settings that [`gate/integration/test-catalog.py`](../../../../gate/integration/test-catalog.py)
-renders the Compose file with.
+[`tests/mailpit.yml`](tests/mailpit.yml) has the settings that
+[`gate/unit/test-catalog.py`](../../../../gate/unit/test-catalog.py) renders the Compose file with.

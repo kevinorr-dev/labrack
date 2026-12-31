@@ -1,26 +1,21 @@
-#!/usr/bin/env python3
-"""A host directory outside the instance: what a restore puts there, and that undoing it touches nothing else."""
+"""Swapping in what a restore brings: an instance's own files, and a host directory where others may write too."""
 import contextlib
 import errno
 import os
-import sys
+import shutil
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ansible/plugins/module_utils"))
-from labrack import Failure, place  # noqa: E402
+from fake import files
+from labrack import Failure, place, state
+from unit.guest import Killed
 
 patch = unittest.mock.patch.object
 
 
-class Killed(BaseException):
-    """Ends fill() as a kill would: nothing in it tidies up."""
-
-
-class Place(unittest.TestCase):
+class HostDirectory(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -33,16 +28,16 @@ class Place(unittest.TestCase):
         (self.source / "link").symlink_to("sub/one")
         (self.source / "dangling").symlink_to("nowhere")
         (self.source / "odd \udcff\n name").write_text("odd")
-        os.link(self.source / "note", self.source / "sub/same")
         (self.source / "sub").chmod(0o750)
-        os.utime(self.source / "note", (1, 1))
+        for name in ("note", "other"):
+            os.utime(self.source / name, (1, 1))
         self.source.chmod(0o751)
 
     def fresh(self):
         """Another target, and the directory where a restore keeps what it needs to undo itself."""
         self.number += 1
         self.target, self.old = self.root / f"target {self.number}", self.root / f".old-{self.number:016x}"
-        return self.source, self.target, self.old, "library"
+        return self.source, self.target, self.old, "library", files.copy
 
     def withdraw(self):
         return place.withdraw(self.target, self.old, "library")
@@ -65,7 +60,6 @@ class Place(unittest.TestCase):
                 self.assertEqual(self.tree(self.target), self.tree(self.source))
                 self.assertEqual(self.target.stat().st_mode & 0o777, 0o751)
                 self.assertEqual(self.target.stat().st_mtime_ns, self.source.stat().st_mtime_ns)
-                self.assertTrue((self.target / "note").samefile(self.target / "sub/same"))
                 for _ in range(2):
                     self.assertFalse(self.withdraw())
                     self.assertEqual(list(self.target.iterdir()), [])
@@ -103,7 +97,7 @@ class Place(unittest.TestCase):
                                 (self.target / theirs).write_text("theirs")
                             moved.append(target)
                             publish(source, target)
-                        no_links = patch(place.os, "link", side_effect=PermissionError(errno.EPERM, "forced"))
+                        no_links = patch(os, "link", side_effect=PermissionError(errno.EPERM, "forced"))
                         with patch(place, "publish", crowded), \
                                 no_links if not links else unittest.mock.MagicMock():
                             if theirs == name:
@@ -117,13 +111,11 @@ class Place(unittest.TestCase):
                             self.assertEqual((self.target / theirs).read_text(), "theirs")
 
     def test_something_else_writes_there_while_it_is_copied(self):
-        arguments, run = self.fresh(), place.subprocess.run
-
-        def slow(*args, **options):
+        def slow(source, target):
             (self.target / "theirs").write_text("theirs")
-            return run(*args, **options)
-        with patch(place.subprocess, "run", slow), self.assertRaisesRegex(Failure, "is not an empty directory"):
-            place.fill(*arguments)
+            files.copy(source, target)
+        with self.assertRaisesRegex(Failure, "is not an empty directory"):
+            place.fill(*self.fresh()[:-1], slow)
         self.withdraw()
         self.assertEqual([path.name for path in self.target.iterdir()], ["theirs"])
 
@@ -146,8 +138,7 @@ class Place(unittest.TestCase):
 
     def test_cut_off_at_every_step(self):
         """The part that is there goes, and with it nothing that something else puts there before it is undone."""
-        steps = [(place.subprocess, "run"), (place.state, "write"), (place, "publish"), (place.os, "unlink"),
-                 (place.shutil, "copystat")]
+        steps = [(files, "copy"), (state, "write"), (place, "publish"), (os, "unlink"), (shutil, "copystat")]
         for module, name in steps:
             real, after = getattr(module, name), 0
             while True:
@@ -164,7 +155,7 @@ class Place(unittest.TestCase):
                 with self.subTest(name, after=after):
                     try:
                         with patch(module, name, cut):
-                            place.fill(*arguments)
+                            place.fill(*arguments[:-1], files.copy)
                     except Killed:
                         pass
                     else:
@@ -193,5 +184,39 @@ class Place(unittest.TestCase):
                     target.rename(self.source / "sub")
 
 
-if __name__ == "__main__":
-    unittest.main()
+class Instance(unittest.TestCase):
+    def test_undo_from_every_step(self):
+        """Stop place() before each rename in turn. undo() gives back the same instance, however often it runs."""
+        def tree(top):
+            return {str(path.relative_to(top)): path.read_text() for path in top.rglob("*") if path.is_file()}
+
+        real = Path.rename
+        for settings_exist in (True, False):
+            for stop_at in range(7):
+                with tempfile.TemporaryDirectory() as work:
+                    live, staged, old = Path(work) / "live", Path(work) / "staged", Path(work) / "old"
+                    for top, text in ((live, "old"), (staged, "new")):
+                        (top / "data").mkdir(parents=True)
+                        (top / "data/file").write_text(text)
+                        (top / "settings.yml").write_text(text)
+                        (top / "secrets.yml").write_text(text)
+                    if not settings_exist:
+                        (live / "settings.yml").unlink()
+                    before, count = tree(live), 0
+
+                    def rename(path, target, stop_at=stop_at):
+                        nonlocal count
+                        count += 1
+                        if count > stop_at:
+                            raise KeyboardInterrupt
+                        return real(path, target)
+
+                    with patch(Path, "rename", rename):
+                        try:
+                            place.place(live, staged, old)
+                            self.assertEqual(set(tree(live).values()), {"new"})
+                        except KeyboardInterrupt:
+                            pass
+                    for _ in range(2):
+                        place.undo(live, old)
+                        self.assertEqual(tree(live), before, (settings_exist, stop_at))

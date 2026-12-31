@@ -5,7 +5,9 @@ A bundle is a zstd-compressed tar of `data/`, `settings.yml`, `secrets.yml`, opt
 produces. In particular nothing else at the top level: a Compose file or systemd unit in a bundle is refused, and
 the engine renders its own.
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -27,6 +29,47 @@ STRINGS = ("app", "instance", "source_origin", "engine_release", "created_at")
 
 class BundleError(Failure):
     pass
+
+
+class Zstd:
+    """The zstd program, as a file to write to or read from."""
+
+    def is_installed(self):
+        return bool(shutil.which("zstd"))
+
+    @contextlib.contextmanager
+    def writer(self, out):
+        """A file whose content is compressed into the file descriptor `out`."""
+        with tempfile.TemporaryFile() as errors:
+            zstd = subprocess.Popen(["zstd", "-q", "-c", "-T0"], stdin=subprocess.PIPE, stdout=out, stderr=errors)
+            try:
+                with zstd.stdin:
+                    yield zstd.stdin
+            except BrokenPipeError:
+                pass  # zstd ended early, and says why
+            except BaseException:
+                zstd.kill()
+                raise
+            finally:
+                code = zstd.wait()
+            self._check(code, errors)
+
+    @contextlib.contextmanager
+    def reader(self, source):
+        """A file with the decompressed content of the open file `source`."""
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+                ["zstd", "-d", "-c", "-q"], stdin=source, stdout=subprocess.PIPE, stderr=errors) as zstd:
+            try:
+                yield zstd.stdout
+            except BaseException:
+                zstd.kill()
+                raise
+            self._check(zstd.wait(), errors)
+
+    def _check(self, code, errors):
+        if code:
+            errors.seek(0)
+            raise BundleError(f"zstd: {errors.read(500).decode(errors='replace').strip()}")
 
 
 def digest(path):
@@ -98,48 +141,31 @@ class _Writer:
                 self.warnings.append(f"{entry}: not saved, it is a socket, pipe or device")
 
 
-def create(path, instance, meta, replace=None, mounts=None):
+def create(path, instance, meta, zstd, replace=None, mounts=None):
     """Write a 0600 bundle at path, which must not exist, then read it back. Returns its SHA-256 and warnings."""
     out = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(out, 0o600)
-        with tempfile.TemporaryFile() as errors:
-            zstd = subprocess.Popen(["zstd", "-q", "-c", "-T0"], stdin=subprocess.PIPE, stdout=out, stderr=errors)
-            try:
-                with zstd.stdin, tarfile.open(fileobj=zstd.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tar:
-                    writer = _Writer(tar)
-                    writer.tree("data", os.path.join(instance, "data"), replace)
-                    for name in FILES:
-                        writer.file(name, os.path.join(instance, name))
-                    for name, source in (mounts or {}).items():
-                        writer.tree(f"mounts/{name}", source)
-                    body = json.dumps({"bundle_schema": SCHEMA, **meta, "entries": writer.entries}, indent=1).encode()
-                    if len(body) > META_LIMIT:
-                        raise BundleError(f"{instance}: too many files for one bundle")
-                    with tempfile.TemporaryFile() as file:
-                        file.write(body)
-                        file.seek(0)
-                        info = tarfile.TarInfo(META)
-                        info.size, info.mode = len(body), 0o600
-                        tar.addfile(info, file)
-            except BrokenPipeError:
-                pass  # zstd ended early, and says why
-            except BaseException:
-                zstd.kill()
-                raise
-            finally:
-                code = zstd.wait()
-            if code:
-                errors.seek(0)
-                raise BundleError(f"{path}: can't write the bundle: "
-                                  f"zstd: {errors.read(500).decode(errors='replace').strip()}")
+        with zstd.writer(out) as file, tarfile.open(fileobj=file, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+            writer = _Writer(tar)
+            writer.tree("data", os.path.join(instance, "data"), replace)
+            for name in FILES:
+                writer.file(name, os.path.join(instance, name))
+            for name, source in (mounts or {}).items():
+                writer.tree(f"mounts/{name}", source)
+            body = json.dumps({"bundle_schema": SCHEMA, **meta, "entries": writer.entries}, indent=1).encode()
+            if len(body) > META_LIMIT:
+                raise BundleError(f"{instance}: too many files for one bundle")
+            info = tarfile.TarInfo(META)
+            info.size, info.mode = len(body), 0o600
+            tar.addfile(info, io.BytesIO(body))
         os.fsync(out)
-    except OSError as error:
+    except (OSError, BundleError) as error:
         raise BundleError(f"{path}: can't write the bundle: {error}") from None
     finally:
         os.close(out)
     sha256 = digest(path)
-    if read(path)["entries"] != writer.entries or digest(path) != sha256:
+    if read(path, zstd)["entries"] != writer.entries or digest(path) != sha256:
         raise BundleError(f"{path}: the bundle reads back differently")
     return {"sha256": sha256, "size": os.path.getsize(path), "warnings": writer.warnings}
 
@@ -235,63 +261,55 @@ def _check_meta(body, entries):
     return meta
 
 
-def read(path, dest=None, free=None):
+def read(path, zstd, dest=None, free=None):
     """Check a whole bundle and return its bundle.json.
 
     With dest, a directory that must not exist, its files are written there as they are checked. Nothing is ever
     written through a link, and a refusal removes dest again.
     """
     if dest is None:
-        return _read(path, None, float("inf"))
+        return _read(path, zstd, None, float("inf"))
     os.mkdir(dest, 0o700)
     try:
         if free is None:
             free = shutil.disk_usage(dest).free
-        return _read(path, dest, free)
+        return _read(path, zstd, dest, free)
     except BaseException:
         if os.path.lexists(dest):
             place.remove(dest)
         raise
 
 
-def _read(path, dest, free):
+def _read(path, zstd, dest, free):
     entries, later, body, total = {}, [], None, 0
     try:
-        with open(path, "rb") as source, tempfile.TemporaryFile() as errors, subprocess.Popen(
-                ["zstd", "-d", "-c", "-q"], stdin=source, stdout=subprocess.PIPE, stderr=errors) as zstd:
-            try:
-                with tarfile.open(fileobj=zstd.stdout, mode="r|", tarinfo=_Member) as tar:
-                    for member in tar:
-                        name = member.name
-                        _check_name(name, entries)
-                        if member.mode & 0o6000:
-                            raise BundleError(f"{name!r} is setuid or setgid")
-                        if not (member.isdir() or member.issym() or member.islnk()
-                                or member.isreg() and not member.issparse()):
-                            raise BundleError(f"{name!r} is a device, pipe or other special file")
-                        if name in (*FILES, META) and not member.isreg():
-                            raise BundleError(f"{name!r} is not a regular file")
-                        if name == _root(name) and name not in (*FILES, META) and not member.isdir():
-                            raise BundleError(f"{name!r} is not a directory")
-                        total += ENTRY_COST + (member.size if member.isreg() else 0)
-                        if total > free:
-                            raise BundleError(f"the bundle needs more than the {free} bytes free on this disk")
-                        if name == META:
-                            if member.size > META_LIMIT:
-                                raise BundleError(f"{META} is too large")
-                            body = tar.extractfile(member).read()
-                            entries[name] = {}
-                            continue
-                        entries[name] = _entry(tar, member, entries, dest, later)
-                while rest := zstd.stdout.read(1 << 20):
-                    if rest.strip(b"\0"):
-                        raise BundleError("there is data after the end of the archive")
-            except BaseException:
-                zstd.kill()
-                raise
-            if zstd.wait():
-                errors.seek(0)
-                raise BundleError(f"zstd: {errors.read(500).decode(errors='replace').strip()}")
+        with open(path, "rb") as source, zstd.reader(source) as stream:
+            with tarfile.open(fileobj=stream, mode="r|", tarinfo=_Member) as tar:
+                for member in tar:
+                    name = member.name
+                    _check_name(name, entries)
+                    if member.mode & 0o6000:
+                        raise BundleError(f"{name!r} is setuid or setgid")
+                    if not (member.isdir() or member.issym() or member.islnk()
+                            or member.isreg() and not member.issparse()):
+                        raise BundleError(f"{name!r} is a device, pipe or other special file")
+                    if name in (*FILES, META) and not member.isreg():
+                        raise BundleError(f"{name!r} is not a regular file")
+                    if name == _root(name) and name not in (*FILES, META) and not member.isdir():
+                        raise BundleError(f"{name!r} is not a directory")
+                    total += ENTRY_COST + (member.size if member.isreg() else 0)
+                    if total > free:
+                        raise BundleError(f"the bundle needs more than the {free} bytes free on this disk")
+                    if name == META:
+                        if member.size > META_LIMIT:
+                            raise BundleError(f"{META} is too large")
+                        body = tar.extractfile(member).read()
+                        entries[name] = {}
+                        continue
+                    entries[name] = _entry(tar, member, entries, dest, later)
+            while rest := stream.read(1 << 20):
+                if rest.strip(b"\0"):
+                    raise BundleError("there is data after the end of the archive")
         entries.pop(META, None)
         for name, entry in entries.items():
             if entry["type"] == "symlink":
@@ -305,6 +323,22 @@ def _read(path, dest, free):
         raise BundleError(f"{path}: refused: {error}") from None
     except (tarfile.TarError, EOFError, OSError, ValueError, OverflowError) as error:
         raise BundleError(f"{path}: can't read the bundle: {error}") from None
+
+
+def unpack(path, dest, app, sha256, zstd):
+    """Unpack a backup of an app into the staging directory dest, again if it is there. Returns its bundle.json.
+
+    sha256 is what was recorded when the bundle was written, or nothing when it could be anyone's.
+    """
+    if sha256 and digest(path) != sha256:
+        raise BundleError(f"{path}: SHA-256 is not the one recorded when it was written")
+    if os.path.lexists(dest):
+        place.remove(dest)
+    meta = read(path, zstd, dest)
+    if meta["app"] != app:
+        place.remove(dest)
+        raise BundleError(f"{path}: is a backup of {meta['app']}, not {app}")
+    return meta
 
 
 def _own(target, member):

@@ -1,16 +1,29 @@
 # The engine
 
 What runs inside a guest. `rack` ([`bin/rack`](../bin/rack)) finds the engine release that installed an app and starts
-its `rack-engine` ([`bin/rack-engine`](../bin/rack-engine)), which decides what to do, records it in `state.json`, and
-runs the playbooks here for each step.
+its `rack-engine` ([`bin/rack-engine`](../bin/rack-engine)), which only calls the Python in
+`plugins/module_utils/labrack/`. That decides what to do, records it in `state.json`, and runs the playbooks here for
+each step.
 
 | Path | What it holds |
 | --- | --- |
 | `playbooks/` | One for each command. Each run does one step, named by `labrack_step`. |
 | `tasks/` | What every app shares: Compose deploy, release lookup, backup, restore, health check |
 | `roles/<category>/<role>/` | One role, for one or more apps |
-| `plugins/` | The masking callback, the modules, and the Python they share with `rack-engine` (`module_utils/labrack/`) |
+| `plugins/` | The masking callback, the modules, and the engine's Python, which the modules use too (`module_utils/labrack/`) |
 | `requirements.txt`, `collections/manifest.json`, `engine.json` | The pinned Ansible, collections and pip, each with its SHA-256 |
+
+In `module_utils/labrack/`, `cli.py` finds the command, the instance and the engine. Each command has a file of its own,
+and `deployment.py` and `recovery.py` are what they share: moving an instance to a version, and bringing it back.
+`instance.py` and `state.py` keep `state.json`. What is outside the process sits behind four classes, which
+`outside.py` puts together and every command receives, so that a test can pass fakes:
+
+| Class | What it calls |
+| --- | --- |
+| `playbooks.Ansible` | `ansible-playbook`, and the runtime that it needs |
+| `containers.Docker` | `docker`, to see, stop and start an app's containers |
+| `fetch.Web` | HTTP, for releases, registries and downloads |
+| `bundle.Zstd` | `zstd`, which bundles are compressed with |
 
 ## In the guest
 
@@ -39,8 +52,8 @@ between.) The next command finds one whose process is gone, and brings the insta
 | `verifying` | Start them and check the app's health | The same |
 | `committed` | Set the normal restart policy, record the new version | Finished, not undone |
 
-A restore goes through the same stages except `committed`: its last deploy, with the normal restart policy, is still part
-of `verifying`, so until the restore has ended a failure puts everything back.
+A restore goes through the same stages except `committed`: its last deploy, with the normal restart policy, is still
+part of `verifying`, so until the restore has ended a failure puts everything back.
 
 A host directory outside the instance can have other writers. A restore puts files only into an empty one, replaces
 nothing there, and records in `.old-<id>/` what it put. Undoing it takes back exactly that: files that something else
@@ -66,7 +79,7 @@ has:
 | `tasks/backup.yml` | Before a backup of a running app: save what can't be copied while it is in use, and name it in `labrack_replace` |
 | `tasks/restore.yml` | Check the unpacked data in `labrack_staging`, before anything is replaced |
 | `templates/docker-compose.yml.j2` | The containers. Pass every value through `compose_string`, and use `labrack_restart` as the policy. |
-| `tests/<app>.yml` | Settings to render it with, and what must come out |
+| `tests/<app>.yml` | Settings and facts to render the template with, and what must come out |
 
 `rack-engine` gives the playbooks these variables. It has checked them, and Ansible never treats their text as a
 template.

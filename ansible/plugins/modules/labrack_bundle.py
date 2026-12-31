@@ -10,7 +10,8 @@ def main():
                             "mounts": {"type": "dict", "default": {}}})
     values = module.params
     try:
-        made = bundle.create(values["path"], values["instance"], values["meta"], values["replace"], values["mounts"])
+        made = bundle.create(values["path"], values["instance"], values["meta"], bundle.Zstd(), values["replace"],
+                             values["mounts"])
     except Failure as error:
         module.fail_json(msg=str(error))
     module.exit_json(changed=True, bundle=made)

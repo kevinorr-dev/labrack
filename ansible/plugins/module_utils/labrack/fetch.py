@@ -17,13 +17,20 @@ class NotFound(Failure):
     pass
 
 
-def _open(url, headers):
+class Web:
+    """HTTP: one request, whose answer is read like a file and has `headers` and `length`."""
+
+    def open(self, url, headers):
+        request = urllib.request.Request(url, headers={"User-Agent": "labrack-rack", **headers})
+        return urllib.request.urlopen(request, timeout=30)
+
+
+def _open(web, url, headers):
     if urlsplit(url).scheme not in ("http", "https"):
         raise Failure(f"{url}: only http and https are allowed")
-    request = urllib.request.Request(url, headers={"User-Agent": "labrack-rack", **headers})
     for attempt in range(1, ATTEMPTS + 1):
         try:
-            return urllib.request.urlopen(request, timeout=30)
+            return web.open(url, headers)
         except urllib.error.HTTPError as error:
             if error.code == 401:
                 raise
@@ -46,9 +53,9 @@ def _check_whole(url, answer, received):
         raise Failure(f"{url}: the answer was cut short: {received} of {received + answer.length} bytes came")
 
 
-def get(url, headers=None):
+def get(web, url, headers=None):
     """The body and headers. A 401 is raised as HTTPError, for a caller that can sign in."""
-    with _open(url, headers or {}) as answer:
+    with _open(web, url, headers or {}) as answer:
         try:
             body = answer.read(LIMIT + 1)
         except (OSError, ValueError, http.client.HTTPException) as error:
@@ -74,11 +81,11 @@ def parse(url, body):
         raise Failure(f"{url}: the answer is not JSON: {error}") from None
 
 
-def download(url, path, sha256, size=None):
+def download(web, url, path, sha256, size=None):
     """Write the URL to path, which must not exist, and check its digest, and its size when that is known."""
     digest = hashlib.sha256()
     try:
-        with _open(url, {}) as answer, open(path, "xb") as out:
+        with _open(web, url, {}) as answer, open(path, "xb") as out:
             while chunk := answer.read(1 << 20):
                 digest.update(chunk)
                 out.write(chunk)

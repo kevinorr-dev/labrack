@@ -25,12 +25,17 @@ a fake. `run.py` fails a unit test that starts a program or uses the network, an
 - A fake is a Python class in `gate/fake/` that keeps its state in memory and has the methods of the interface it
   stands in for. There is one for each interface, shared by every test. When the lab shows that the real system behaves
   differently, correct the fake and add the unit test that it hid.
+- `fake/ansible.py` follows the steps of `ansible/playbooks/`: change both together. Tests of the engine's commands get
+  a whole guest with every fake from `unit/guest.py`. The guest of `integration/harness.py` runs the real programs.
 - A catalog app adds its manifest and render cases. The engine's own tests cover installing, updating and restoring.
 
 ## Time
 
 The unit tier takes seconds and the whole gate about two minutes. Each run prints its slowest tests. When a change makes
 the gate much slower, make the expensive tests cheaper, by moving their cases to `unit/`, before raising CI's limit.
+
+The tests run with the Python of the engine's pinned Ansible, which `python.py` builds as a guest would and keeps in
+`~/.cache/labrack-gate`.
 
 ## Running part of it
 

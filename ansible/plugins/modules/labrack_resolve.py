@@ -1,7 +1,7 @@
 #!/usr/bin/python
 """Resolve the newest stable release of an app and its pinned components, or of the Labrack engine."""
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.labrack import Failure, resolve
+from ansible.module_utils.labrack import Failure, fetch, resolve
 
 
 def main():
@@ -10,9 +10,9 @@ def main():
                            supports_check_mode=True)
     try:
         if module.params["engine"]:
-            found = resolve.engine(module.params["engine"])
+            found = resolve.engine(fetch.Web(), module.params["engine"])
         else:
-            found = resolve.app(module.params["upstream"], module.params["components"])
+            found = resolve.app(fetch.Web(), module.params["upstream"], module.params["components"])
     except Failure as error:
         module.fail_json(msg=str(error))
     module.exit_json(changed=False, found=found)

@@ -29,6 +29,13 @@ def remove(path):
         path.unlink(missing_ok=True)
 
 
+def copy(source, target):
+    """Copy what is in one directory into another, with every attribute."""
+    done = subprocess.run(["cp", "-a", "--", f"{source}/.", str(target)], capture_output=True, text=True)
+    if done.returncode:
+        raise Failure(done.stderr.strip())
+
+
 def identity(path):
     """What tells a file from every other one, a copy too, and stays the same when publish() gives it a new name.
 
@@ -82,6 +89,14 @@ def place(instance, staging, old):
     os.sync()
 
 
+def swap(instance, staging, old, mounts, copy=copy):
+    """Put everything that is staged where it belongs: the host directories, by setting, and the instance's files."""
+    for name, target in mounts.items():
+        fill(Path(staging) / "mounts" / name, target, old, name, copy)
+    place(instance, staging, old)
+    remove(staging)
+
+
 def undo(instance, old):
     """Put back what place() moved to old, from wherever it stopped. Safe to run again."""
     instance, old = Path(instance), Path(old)
@@ -105,7 +120,7 @@ def _work(target, old):
     return Path(target) / f".labrack{Path(old).name}"
 
 
-def fill(source, target, old, name):
+def fill(source, target, old, name, copy=copy):
     """Copy a restored external directory to where it belongs, which must be absent or empty.
 
     That directory isn't the instance's, so something else can write there at any moment. Nothing of that is replaced,
@@ -120,9 +135,10 @@ def fill(source, target, old, name):
     check()
     target.mkdir(parents=True, exist_ok=True)
     work.mkdir(0o700)
-    done = subprocess.run(["cp", "-a", "--", f"{source}/.", str(work)], capture_output=True, text=True)
-    if done.returncode:
-        raise Failure(f"can't restore {target}: {done.stderr.strip()}")
+    try:
+        copy(source, work)
+    except Failure as error:
+        raise Failure(f"can't restore {target}: {error}") from None
     work.chmod(0o700)
     check()
     record = {os.path.relpath(os.path.join(top, child), work): _identify(os.path.join(top, child))

@@ -1,9 +1,9 @@
-"""A stand-in for a Mailpit container, run by gate/fake/docker.py with the container as its argument.
+"""A stand-in for a Mailpit container, run by docker.py with the container as its argument.
 
 It keeps messages in the SQLite database MP_DATABASE names, in the mounted directory. Like a real upgrade, a version
 moves the database's schema forward when it starts, and an older version can't open a newer one: a rollback that
-doesn't put the data back doesn't work. $FAKE_DOCKER/broken.json lists tags whose health check fails, each on its own or
-only under one restart policy, such as "v1.0.0 unless-stopped".
+doesn't put the data back doesn't work. $FAKE_DOCKER/broken.json lists what fails its health check: a tag, or a project
+and a tag, such as "labrack-mailpit-default v1.0.0".
 """
 import base64
 import json
@@ -42,7 +42,7 @@ database.execute(f"PRAGMA user_version = {schema}")
 password = None
 if "MP_UI_AUTH_FILE" in environment:
     password = Path(inside(environment["MP_UI_AUTH_FILE"])).read_text().strip()
-broken = {tag, f"{tag} {container['restart']}"} & set(
+broken = {tag, f"{container['project']} {tag}"} & set(
     json.loads((Path(os.environ["FAKE_DOCKER"]) / "broken.json").read_text()))
 
 

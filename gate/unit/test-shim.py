@@ -1,23 +1,20 @@
-#!/usr/bin/env python3
-"""bin/rack: which engine it hands a command to, and how it updates itself. The engines here are shell scripts."""
-import importlib.machinery
-import importlib.util
+"""bin/rack: which engine it hands a command to, and how it updates itself."""
+import contextlib
+import io
 import json
-import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
 import unittest
-import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[2]
+from labrack import engines, paths, state
+from unit.guest import ROOT, load_shim
+
 SHIM = ROOT / "bin/rack"
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(ROOT / "ansible/plugins/module_utils"))
-from labrack import engines  # noqa: E402
 
 
 class Shim(unittest.TestCase):
@@ -34,8 +31,7 @@ class Shim(unittest.TestCase):
     def engine(self, release, shim=None):
         script = self.opt / "engine" / release / "bin/rack-engine"
         script.parent.mkdir(parents=True)
-        script.write_text(f'#!/bin/sh\necho "{release}:$*"\nexit 7\n')
-        script.chmod(0o755)
+        script.touch()
         (script.parent / "rack").write_text(shim or SHIM.read_text())
 
     def state(self, app="mailpit", instance="default", **values):
@@ -45,8 +41,20 @@ class Shim(unittest.TestCase):
         return path
 
     def run_rack(self, *args):
-        return subprocess.run([str(self.rack), *args], capture_output=True, text=True,
-                              env={**os.environ, "LABRACK_PREFIX": str(self.root)})
+        """Run it with engines that print their release and arguments, and exit with 7."""
+        def engine(command):
+            print(f"{Path(command[0]).parents[1].name}:{' '.join(command[1:])}")
+            return SimpleNamespace(returncode=7)
+        shim, out, err = load_shim(self.rack, self.root), io.StringIO(), io.StringIO()
+        with patch.object(shim, "run", lambda command: sys.exit(engine(command).returncode)), \
+                patch.object(shim, "subprocess", SimpleNamespace(run=engine)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                self.assertRaises(SystemExit) as ended:
+            shim.main(list(args))
+        code = ended.exception.code
+        if isinstance(code, str):  # as Python itself ends with it
+            code = print(code, file=err) or 1
+        return SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
 
     def goes_to(self, expected, *args):
         done = self.run_rack(*args)
@@ -143,12 +151,9 @@ class Shim(unittest.TestCase):
         installed.parent.mkdir(parents=True)
         shutil.move(self.rack, installed)
         self.rack = installed
-        self.enterContext(unittest.mock.patch.dict(os.environ, {"LABRACK_PREFIX": str(self.root)}))
-        spec = importlib.util.spec_from_loader("rack", importlib.machinery.SourceFileLoader("rack", str(installed)))
-        shim = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(shim)
+        shim = load_shim(installed, self.root)
         for name, value in (("PREFIX", self.root), ("ENGINES", self.opt / "engine")):
-            self.enterContext(unittest.mock.patch.object(engines.paths, name, value))
+            self.enterContext(patch.object(paths, name, value))
         return {"rack": shim.update_self, "rack-engine": lambda name: engines.update_shim(self.opt / "engine" / name)}
 
     def test_a_late_writer_keeps_a_newer_shim(self):
@@ -170,7 +175,7 @@ class Shim(unittest.TestCase):
         for name, write in self.writers().items():
             with self.subTest(name):
                 self.rack.write_text(original)
-                with engines.state.locked(self.rack.parent):
+                with state.locked(self.rack.parent):
                     late = threading.Thread(target=write, args=["v2.0.0"])
                     late.start()
                     late.join(0.5)
@@ -186,7 +191,3 @@ class Shim(unittest.TestCase):
         done = self.run_rack("update")
         self.assertEqual(done.returncode, 7)
         self.assertIn("warning", done.stderr)
-
-
-if __name__ == "__main__":
-    unittest.main()

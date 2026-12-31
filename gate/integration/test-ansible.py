@@ -1,11 +1,12 @@
-#!/usr/bin/env python3
-"""No secret reaches the output or the logs, whatever a playbook does with it."""
+"""What Ansible makes of what it is given: variables as they are, and no secret in its output or logs."""
 import base64
 import json
-import subprocess
+import sys
+import unittest
 from urllib.parse import quote
 
-import harness
+from integration import harness
+from labrack import playbooks
 
 INPUT = "typed-in-9'\"$x"  # a secret that is in no secrets.yml, only in the input of a no_log task
 LEAKS = """
@@ -86,7 +87,11 @@ def forms(value):
             repr(value)[1:-1]}
 
 
-class Masking(harness.GuestCase):
+class Ansible(unittest.TestCase):
+    def setUp(self):
+        self.guest = harness.Guest()
+        self.addCleanup(self.guest.close)
+
     def hides(self, text, *secrets):
         for form in {form for secret in secrets for form in forms(secret)}:
             self.assertNotIn(form, text)
@@ -103,8 +108,10 @@ class Masking(harness.GuestCase):
         self.leaky()
         self.guest.publish("v1.0.0")
         self.guest.settings(secrets={"ui_auth": harness.PASSWORD})
-        done = self.fails(self.guest.rack("install", "--app", "mailpit"), "A warning and a failure with it")
-        logs = [path.read_text() for path in (self.guest.root / "var/log/labrack/mailpit/default").iterdir()]
+        done = self.guest.rack("install")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("A warning and a failure with it", done.stderr)
+        logs = [path.read_text() for path in self.guest.logs()]
         self.assertTrue(logs)
         for text in (done.stdout, *logs):
             self.assertIn("A name with", text)
@@ -113,29 +120,14 @@ class Masking(harness.GuestCase):
         self.hides(done.stdout + done.stderr + "".join(logs), harness.PASSWORD, INPUT)
         self.assertIn("$REDACTED$", done.stderr)
 
-    def test_an_update_and_a_restore(self):
-        self.install("v1.0.0", secrets={"ui_auth": harness.PASSWORD})
-        bundle = self.guest.root / "b.tar.zst"
-        text = self.ok(self.guest.rack("backup", "--output", bundle))
-        self.guest.settings(secrets={"ui_auth": "other:pass-word-2"})
-        self.guest.publish("v2.0.0", "v1.0.0")
-        for command in (["install"], ["update", "--app-only"], ["restore", bundle], ["status"]):
-            done = self.guest.rack(*command)
-            text += self.ok(done) + done.stderr
-        logs = list((self.guest.root / "var/log/labrack/mailpit/default").iterdir())
-        self.assertGreaterEqual(len(logs), 5)
-        self.hides(text + "".join(path.read_text() for path in logs), harness.PASSWORD, "other:pass-word-2")
-        self.assertEqual({path.stat().st_mode & 0o777 for path in logs}, {0o600})
-
     def playbook(self, *options, text=None):
         """Run a leaking playbook through ansible.cfg as a person would, without rack."""
         book, log = self.guest.engine / "ansible/playbooks/leak.yml", self.guest.root / "run.log"
         book.write_text(text or "- hosts: localhost\n  tasks:\n    - ansible.builtin.command: "
                         f"cat {self.guest.dir() / 'secrets.yml'}\n")
-        done = subprocess.run(
-            [harness.PYTHON, "-m", "ansible", "playbook", *options, book], capture_output=True, text=True,
-            env=self.guest.env | {"ANSIBLE_CONFIG": str(self.guest.engine / "ansible/ansible.cfg"),
-                                  "ANSIBLE_LOG_PATH": str(log), "ANSIBLE_HOME": str(self.guest.root / "home")})
+        self.guest.env |= {"ANSIBLE_CONFIG": str(self.guest.engine / "ansible/ansible.cfg"),
+                           "ANSIBLE_LOG_PATH": str(log), "ANSIBLE_HOME": str(self.guest.root / "home")}
+        done = self.guest.run(sys.executable, "-m", "ansible", "playbook", *options, book)
         return done, done.stdout + done.stderr + (log.read_text() if log.exists() else "")
 
     def test_ansible_cfg_alone_masks_at_every_verbosity(self):
@@ -172,6 +164,16 @@ class Masking(harness.GuestCase):
                 with self.subTest(name):
                     self.assertNotIn(str(value), output)
 
+    def test_variables_reach_ansible_as_they_are(self):
+        given = {"a": "", "b": "1.10", "c": "yes", "d": "{{ 1 + 1 }}", "e": 5, "f": None, "g": True, "h": "~",
+                 "i": {"{{ k }}": ["", "0x10", "{% raw %}", "é \U0001f600 \x7f \u2028 \\u0041 \" ' # : $"]}}
+        (self.guest.root / "vars.yml").write_text(playbooks.untemplated({"given": given}))
+        copy = {"content": "{{ given | to_json }}", "dest": str(self.guest.root / "out"), "mode": "0600"}
+        done, text = self.playbook("-e", f"@{self.guest.root / 'vars.yml'}", text=json.dumps(
+            [{"hosts": "localhost", "tasks": [{"ansible.builtin.copy": copy}]}]))
+        self.assertEqual(done.returncode, 0, text)
+        self.assertEqual(json.loads((self.guest.root / "out").read_text()), given)
+
     def test_secrets_that_cannot_be_read_stop_the_run(self):
         self.guest.settings(secrets={})
         (self.guest.dir() / "secrets.yml").write_text(f"ui_auth: [{harness.PASSWORD}")
@@ -179,7 +181,3 @@ class Masking(harness.GuestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("refusing to run without masking", text)
         self.hides(text, harness.PASSWORD)
-
-
-if __name__ == "__main__":
-    harness.main()

@@ -33,7 +33,7 @@ def is_ready(engine):
     return (path(engine) / "ready").exists()
 
 
-def ensure(engine):
+def ensure(engine, web):
     """Build the runtime if it isn't there. It appears whole or not at all."""
     final = path(engine)
     if is_ready(engine):
@@ -49,7 +49,7 @@ def ensure(engine):
     try:
         pip = json.loads((engine / PINS[0]).read_text())["pip"]
         wheel = downloads / pip["url"].rpartition("/")[2]
-        fetch.download(pip["url"], wheel, pip["sha256"])
+        fetch.download(web, pip["url"], wheel, pip["sha256"])
         _run([sys.executable, "-m", "venv", "--without-pip", part / "venv"], env)
         venv = part / "venv/bin/python"
         _run([venv, wheel / "pip", "install", "--quiet", "--no-cache-dir", "--no-input", "--disable-pip-version-check",
@@ -57,7 +57,7 @@ def ensure(engine):
         archives = []
         for item in json.loads((engine / PINS[2]).read_text())["collections"]:
             archives.append(downloads / item["url"].rpartition("/")[2])
-            fetch.download(item["url"], archives[-1], item["sha256"])
+            fetch.download(web, item["url"], archives[-1], item["sha256"])
         _run([venv, "-m", "ansible", "galaxy", "collection", "install", "--offline", "--no-deps",
               "-p", part / "collections", *archives], env)
         shutil.rmtree(downloads)
