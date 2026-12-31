@@ -1,5 +1,6 @@
 """HTTP reads that end in the whole answer or a Failure naming the URL and the reason."""
 import hashlib
+import http.client
 import json
 import time
 import urllib.error
@@ -32,11 +33,17 @@ def _open(url, headers):
             problem = f"HTTP {error.code} {error.reason} {detail}".strip()
             if error.code < 500:
                 raise Failure(f"{url}: {problem}") from None
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, http.client.HTTPException) as error:
             problem = getattr(error, "reason", None) or error
         if attempt < ATTEMPTS:
             time.sleep(attempt * 0.5)
     raise Failure(f"{url}: unreachable after {ATTEMPTS} attempts: {problem}")
+
+
+def _check_whole(url, answer, received):
+    """After the last read. A read of a given size ends without an error when the server closes the connection early."""
+    if answer.length:  # what is left of the advertised length, which a chunked answer has none of
+        raise Failure(f"{url}: the answer was cut short: {received} of {received + answer.length} bytes came")
 
 
 def get(url, headers=None):
@@ -44,10 +51,11 @@ def get(url, headers=None):
     with _open(url, headers or {}) as answer:
         try:
             body = answer.read(LIMIT + 1)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, http.client.HTTPException) as error:
             raise Failure(f"{url}: the answer was cut short: {error}") from None
         if len(body) > LIMIT:
             raise Failure(f"{url}: the answer is larger than {LIMIT} bytes")
+        _check_whole(url, answer, len(body))
         return body, answer.headers
 
 
@@ -66,9 +74,10 @@ def download(url, path, sha256):
             while chunk := answer.read(1 << 20):
                 digest.update(chunk)
                 out.write(chunk)
+            _check_whole(url, answer, out.tell())
     except urllib.error.HTTPError as error:
         raise Failure(f"{url}: HTTP {error.code} {error.reason}") from None
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise Failure(f"{url}: download failed: {error}") from None
     if digest.hexdigest() != sha256:
         raise Failure(f"{url}: SHA-256 is {digest.hexdigest()}, expected {sha256}")

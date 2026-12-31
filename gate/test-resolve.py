@@ -83,6 +83,30 @@ class Resolve(harness.unittest.TestCase):
         resolve.GITHUB_API = f"http://127.0.0.1:{harness.free_port()}"
         self.refuses("unreachable", "refused")
 
+    def test_an_answer_that_is_cut_short(self):
+        """What came is still valid JSON, or a whole archive: only the advertised length, or the last chunk, tells."""
+        listed = "/repos/axllent/mailpit/releases?per_page=100"
+        self.upstream.releases("axllent/mailpit", ["v1.0.0"])
+        self.upstream.image("v1.0.0", platforms=["linux/amd64"])
+        self.app()
+        for path in [listed, *(path for path in self.upstream.answers if path.startswith("/v2/"))]:
+            answer = self.upstream.answers[path]
+            chunk = f"{len(answer[2]):x}\r\n".encode() + answer[2] + b"\r\n"
+            for body, headers, text in (
+                    (answer[2], {"Content_Length": "5000"}, f"{len(answer[2])} of 5000 bytes came"),
+                    (chunk, {"Content_Length": "0", "Transfer_Encoding": "chunked"}, "IncompleteRead")):
+                with self.subTest(path, headers=headers):
+                    self.upstream.put(path, body, **headers)
+                    self.refuses(f"{path}: the answer was cut short: {text}")
+            self.upstream.answers[path] = answer
+        self.app()
+        with harness.tempfile.TemporaryDirectory() as work:
+            for name, headers in (("short", {"Content_Length": "5000"}), ("whole", {})):
+                digest = self.upstream.put("/archive", b"content", **headers).removeprefix("sha256:")
+                with harness.contextlib.nullcontext() if name == "whole" else self.assertRaisesRegex(
+                        Failure, "/archive: the answer was cut short: 7 of 5000 bytes came"):
+                    fetch.download(f"{self.upstream.url}/archive", f"{work}/{name}", digest)
+
     def test_conflicting_metadata(self):
         release = {"tag_name": "v1.0.0"}
         self.upstream.image("v1.0.0")
