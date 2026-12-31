@@ -719,6 +719,15 @@ def prune(inst):
         engines.prune()
 
 
+def check_restorable(inst):
+    """Refuse settings or secrets that a restore would refuse in the bundle. Returns the app's host directories."""
+    manifest, _ = manifests.load(ENGINE, inst.app)
+    settings = manifests.settings(manifest, inst.dir / "settings.yml")
+    if (inst.dir / "secrets.yml").exists():  # else the backup writes an empty one
+        manifests.secrets(manifest, inst.dir / "secrets.yml")
+    return manifests.mounts(manifest, settings)
+
+
 def backup(inst, args):
     if args.check:
         if inst.operation:
@@ -730,8 +739,7 @@ def backup(inst, args):
     if not inst.state.get("app_version") or not inst.state.get("artifacts"):
         raise Failure(f"{inst.label} was never installed, so a backup of it would name no version to restore; "
                       "run `rack install` first")
-    manifest, _ = manifests.load(ENGINE, inst.app)
-    external = manifests.mounts(manifest, manifests.settings(manifest, inst.dir / "settings.yml"))
+    external = check_restorable(inst)
     if not inst.data.is_dir():
         raise Failure(f"{inst.label} has no data to back up")
     size = bundle.tree_size(inst.data)

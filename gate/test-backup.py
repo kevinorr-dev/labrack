@@ -283,6 +283,40 @@ class Backup(harness.GuestCase):
         self.ok(self.guest.rack("backup", "--output", f"{output}.2"))
         self.ok(self.guest.rack("restore", f"{output}.2"))
 
+    def test_settings_or_secrets_that_no_restore_takes(self):
+        """They are refused before the app is touched, whether it runs, is stopped or was removed."""
+        self.ready(secrets={"ui_auth": harness.PASSWORD})
+        output = self.guest.root / "mine.tar.zst"
+        self.ok(self.guest.rack("backup", "--output", output))
+        good = {name: (self.guest.dir() / name).read_text() for name in ("settings.yml", "secrets.yml")}
+
+        def refused():
+            for name, value, text in (("secrets.yml", {"ui_auth": "no-colon"}, "secrets.yml: ui_auth must be"),
+                                      ("secrets.yml", {"other": "x"}, "'other' is not a secret of Mailpit"),
+                                      ("settings.yml", {"http_port": 0}, "settings.yml: http_port must be a port")):
+                (self.guest.dir() / name).write_text(json.dumps(value))
+                state, calls = self.guest.state(), self.guest.calls()
+                for flags in ([], ["--stop"], ["--check"], ["--stop", "--check"]):
+                    with self.subTest(value, flags=flags, status=state["status"]):
+                        done = self.fails(self.guest.rack("backup", *flags), text)
+                        self.assertNotIn("no-colon", done.stdout + done.stderr)
+                        self.assertEqual((self.guest.state(), self.guest.bundles()), (state, []))
+                        self.assertNotIn("stop", self.guest.calls()[len(calls):])
+                (self.guest.dir() / name).write_text(good[name])
+        refused()
+        self.guest.run("docker", "stop", CONTAINER)
+        refused()
+        self.ok(self.guest.rack("remove"))
+        refused()
+        (self.guest.dir() / "secrets.yml").unlink()  # this is no secrets, which a restore takes
+        self.ok(self.guest.rack("backup", "--check"))
+        self.ok(self.guest.rack("backup", "--output", f"{output}.2"))
+        (self.guest.dir() / "secrets.yml").write_text('{"ui_auth": "no-colon"}')
+        self.ok(self.guest.rack("restore", f"{output}.2"))  # what it replaces is saved as it is
+        [saved] = self.guest.bundles("pre-restore-*")
+        self.assertEqual(json.loads(harness.unbundled(saved)["secrets.yml"]), {"ui_auth": "no-colon"})
+        self.serves("v1.0.0", "before")
+
     def test_interrupted_while_the_app_is_stopped(self):
         self.ready()
         output = self.guest.root / "mine.tar.zst"
