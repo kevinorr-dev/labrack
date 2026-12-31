@@ -120,6 +120,28 @@ class Resolve(harness.unittest.TestCase):
         self.upstream.releases("axllent/mailpit", [release | {"id": [13]}])
         self.refuses("a release's id is [13]")
 
+    def test_content_that_is_not_what_its_header_says(self):
+        """The index, the image's manifest and its config each come with a digest, which is checked when it is there."""
+        self.upstream.releases("axllent/mailpit", ["v1.0.0"])
+        self.upstream.image("v1.0.0", platforms=["linux/amd64"])
+        paths = [path for path in self.upstream.answers if path.startswith("/v2/")]
+        self.assertEqual(len(paths), 3)
+        zeros = "sha256:" + "0" * 64
+        for path in paths:
+            answer = self.upstream.answers[path]
+            right = "sha256:" + harness.hashlib.sha256(answer[2]).hexdigest()
+            for headers in ({}, {"Docker_Content_Digest": right}):
+                self.upstream.put(path, answer[2], **headers)
+                self.assertEqual(self.app()["download_size"], 1001)
+            for headers in ({"Docker_Content_Digest": zeros},
+                            {"Docker_Content_Digest": right, "docker_content_digest": zeros}):
+                with self.subTest(path, headers=headers):
+                    self.upstream.put(path, answer[2], **headers)
+                    self.refuses(f"{path}: conflicting metadata: the content is {right}, the registry says "
+                                 f"{list(headers.values())[-1]}")
+            self.upstream.answers[path] = answer
+        self.assertEqual(self.app()["download_size"], 1001)
+
     def test_single_platform_image(self):
         self.upstream.releases("axllent/mailpit", ["v1.0.0"])
         config = self.upstream.put("/config", {"os": "linux", "architecture": "arm64"})
@@ -272,6 +294,20 @@ class Resolve(harness.unittest.TestCase):
                 self.upstream.releases("kevinorr-dev/labrack", [broken | {"assets": None}])
             with self.assertRaisesRegex(Failure, text):
                 resolve.engine("kevinorr-dev/labrack")
+
+    def test_sums_that_are_not_what_github_says(self):
+        repository, release = "kevinorr-dev/labrack", self.upstream.engine("v0.2.0")
+        right = "sha256:" + harness.hashlib.sha256(self.upstream.answers["/v0.2.0/SHA256SUMS"][2]).hexdigest()
+        for digest in (right, None):
+            release["assets"][1]["digest"] = digest
+            self.upstream.releases(repository, [release])
+            self.assertEqual(resolve.engine(repository)["release"], "v0.2.0")
+        zeros = "sha256:" + "0" * 64
+        release["assets"][1]["digest"] = zeros
+        self.upstream.releases(repository, [release])
+        with self.assertRaisesRegex(Failure, f"/v0.2.0/SHA256SUMS: conflicting metadata: the content is {right}, "
+                                             f"GitHub says {zeros}$"):
+            resolve.engine(repository)
 
     def test_listings_of_an_engine_that_disagree(self):
         """The same release on two pages, or the same asset twice in it: in either order, only agreement will do."""

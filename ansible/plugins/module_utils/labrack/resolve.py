@@ -95,6 +95,15 @@ def _github_get(url):
         raise Failure(f"{url}: HTTP {error.code} {error.reason}") from None
 
 
+def _verify(url, body, claims, source):
+    """The digest of what was downloaded, which has to be the one of every claim that was made."""
+    digest = "sha256:" + hashlib.sha256(body).hexdigest()
+    for stated in claims:
+        if stated and stated != digest:
+            raise Failure(f"{url}: conflicting metadata: the content is {digest}, {source} says {stated}")
+    return digest
+
+
 class Registry:
     """The read side of one image repository, such as docker.io/axllent/mailpit."""
 
@@ -149,13 +158,11 @@ class Registry:
         return sorted(set(found))
 
     def _read(self, kind, reference):
-        """A manifest or blob as (JSON, digest), checked against the digest it was asked for or served with."""
+        """A manifest or blob as (JSON, digest), checked against the digest it was asked for and served with."""
         url = f"{self.base}/v2/{self.name}/{kind}/{quote(reference, safe=':')}"
         body, headers = self.get(url)
-        digest = "sha256:" + hashlib.sha256(body).hexdigest()
-        stated = reference if reference.startswith("sha256:") else headers.get("Docker-Content-Digest")
-        if stated and stated != digest:
-            raise Failure(f"{url}: conflicting metadata: the content is {digest}, the registry says {stated}")
+        asked = [reference] if reference.startswith("sha256:") else []
+        digest = _verify(url, body, asked + headers.get_all("Docker-Content-Digest", []), "the registry")
         answer = fetch.parse(url, body)
         if not isinstance(answer, dict):
             raise Failure(f"{url}: expected an object")
@@ -333,7 +340,9 @@ def engine(repository):
         url, size, stated = asset["browser_download_url"], _bytes(asset["size"]), asset["digest"]
         if not isinstance(url, str) or not isinstance(listed["browser_download_url"], str):
             raise ValueError("an asset has no browser_download_url")
-        sums = _github_get(listed["browser_download_url"])[0].decode()
+        body = _github_get(listed["browser_download_url"])[0]
+        _verify(listed["browser_download_url"], body, [listed["digest"]], "GitHub")
+        sums = body.decode()
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise Failure(f"{source} is malformed: {error!r}") from None
     digests = {digest for digest, name in re.findall(r"^([0-9a-f]{64}) [ *](.+)$", sums, re.M) if name == archive}
