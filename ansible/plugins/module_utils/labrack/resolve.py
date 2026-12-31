@@ -284,7 +284,12 @@ def debian_package(source, arch):
             raise Failure(f"{url}: conflicting metadata: {source['package']} {item['version']} is listed twice")
     if not found:
         raise Failure(f"{url}: has no package {source['package']} for {arch}")
-    return found[max(found, key=versions.debian_key)]
+    ordered = sorted(found, key=versions.debian_key)
+    for one, two in zip(ordered, ordered[1:], strict=False):  # 1.0 and 1.0-0 are equal, so neither is the newest
+        if not versions.debian_compare(one, two):
+            raise Failure(f"{url}: conflicting metadata: {source['package']} {' and '.join(sorted((one, two)))} are "
+                          "the same version")
+    return found[ordered[-1]]
 
 
 def _debian_item(fields):

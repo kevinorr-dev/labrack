@@ -377,6 +377,15 @@ class Resolve(harness.unittest.TestCase):
         self.assertEqual(self.app(source, component, arch="arm")["app_version"], "1")
         publish(("notes", "1", a), ("notes", "1", b))
         self.refuses("conflicting metadata", upstream=source, components=component)
+        for one, two in (("1.0", "1.0-0"), ("1.0", "0:1.0"), ("1.0-1", "1.00-01")):  # dpkg finds each pair equal
+            self.assertEqual(versions.debian_compare(one, two), 0)
+            for sha in (a, b):
+                items = [("notes", one, a), ("notes", two, sha)]
+                for listed in (items, items[::-1], [*items, ("notes", "0.9", a)], [items[1], ("notes", "3", a), items[0]]):
+                    with self.subTest(listed):
+                        publish(*listed)
+                        self.refuses(f"conflicting metadata: notes {' and '.join(sorted((one, two)))} are the same version",
+                                     upstream=source, components=component)
         publish(("other", "1", a))
         self.refuses("has no package notes for amd64", upstream=source, components=component)
         for text, changes in (("conflicting metadata: notes 1 is for arm64, in the index of amd64",
