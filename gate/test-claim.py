@@ -63,6 +63,74 @@ class Claim(harness.GuestCase):
         self.refuses(early.begin, "install", "applying")
         self.assertFalse(self.guest.dir().exists())
 
+    def test_a_backup_overlaps_one_that_has_stopped_the_app(self):
+        """The first ends between the second's checks and its claim, and leaves state.json as the second had read it."""
+        self.ready()
+        engine, [container] = self.engine_, self.guest.containers()
+        write, output, patch = engine.write_bundle, self.guest.root / "mine.tar.zst", unittest.mock.patch.object
+        state = self.guest.state()
+        for flags in ([], ["--stop"]):
+            for first_fails in (False, True):
+                for second_fails in (False, True):
+                    with self.subTest(flags, first_fails=first_fails, second_fails=second_fails):
+                        first, second, seen = self.instance(), self.instance(), []
+                        begin = second.begin
+                        first.begin("backup", "backing_up", part=str(self.guest.root / "x.part"), stopped=[container])
+                        engine.containers.stop(first.project)
+
+                        def claim(*args, first=first, begin=begin, first_fails=first_fails, **options):
+                            if first_fails:
+                                engine.recover(first)
+                            else:
+                                engine.containers.start([container])
+                                first.finish()
+                            self.assertEqual(self.guest.state(), state)
+                            begin(*args, **options)
+
+                        def written(*args, seen=seen, second_fails=second_fails, **options):
+                            running = engine.containers.running(args[0].project)
+                            seen.append((options["live"], running, self.guest.operation().get("stopped") or []))
+                            if second_fails:
+                                raise engine.Failure("forced")
+                            return write(*args, **options)
+                        with patch(second, "begin", claim), patch(engine, "write_bundle", written):
+                            if second_fails:
+                                with self.assertRaisesRegex(engine.Failure, "forced; backup abandoned"):
+                                    self.command(engine, "backup", "--output", output, *flags, inst=second)
+                            else:
+                                self.command(engine, "backup", "--output", output, *flags, inst=second)
+                        self.assertEqual(seen, [(False, [], [container]) if flags else (True, [container], [])])
+                        self.assertEqual(engine.containers.running(first.project), [container])
+                        self.serves("v1.0.0", "before")
+                        self.assertEqual((self.guest.state(), output.exists()), (state, not second_fails))
+                        output.unlink(missing_ok=True)
+
+    def test_settings_that_change_before_a_backup_begins(self):
+        """What the checks read, such as during a restore that is then undone, is read again under the claim."""
+        harness.add_mount_app(self.guest.engine)
+        one, two = self.guest.root / "one", self.guest.root / "two"
+        for library in (one, two):
+            library.mkdir()
+        self.guest.publish("v1.0.0")
+        self.guest.settings(app="notes", library=str(one))
+        self.ok(self.guest.rack("install", "--app", "notes"))
+        engine, output = self.engine(), self.guest.root / "mine.tar.zst"
+        for change, text in (({"library": str(two)}, "directories in settings.yml changed in the meantime"),
+                             ({"library": 5}, "library must be a path")):
+            with self.subTest(change):
+                self.guest.settings(app="notes", library=str(one))
+                inst = engine.Instance("notes", "default")
+                begin = inst.begin
+
+                def claim(*args, begin=begin, change=change, **options):
+                    self.guest.settings(app="notes", **change)
+                    begin(*args, **options)
+                with unittest.mock.patch.object(inst, "begin", claim), \
+                        self.assertRaisesRegex(engine.Failure, f"{text}.*backup abandoned"):
+                    self.command(engine, "backup", "--include-mounts", "--output", output, inst=inst)
+                self.assertFalse(output.exists())
+                self.assertTrue(engine.containers.running(inst.project))
+
     def test_real_processes_race(self):
         """Eight processes read the same state, wait for each other, and begin at once. Again and again."""
         self.ready()

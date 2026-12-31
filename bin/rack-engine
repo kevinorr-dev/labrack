@@ -776,12 +776,17 @@ def backup(inst, args):
         print(f"backup: {inst.label}, {inst.state['app_version']}, {size} bytes "
               f"before compression, to {final.parent}")
         return
-    running = containers.running(inst.project)
     part = final.with_name(f".rack-{secrets.token_hex(8)}.part")  # another instance may be writing the same output
-    inst.begin("backup", "backing_up", part=str(part), stopped=running if args.stop else [])
+    inst.begin("backup", "backing_up", part=str(part))
     with guarded(inst):
+        # Another operation may have come and gone since the checks above, and left state.json as it was. What it can
+        # change for a while, such as which containers run, counts only from here on.
+        if check_restorable(inst) != external:
+            raise Failure("the host directories in settings.yml changed in the meantime; try again")
+        running = containers.running(inst.project)
         defaults_written(inst)
         if args.stop:
+            inst.mark(stopped=running)
             containers.stop(inst.project)
         write_bundle(inst, "manual", live=bool(running) and not args.stop,
                      mounts=external if args.include_mounts else {})
