@@ -170,8 +170,8 @@ class Site(unittest.TestCase):
         return channels, mailpit, made["index.html"]
 
     def command(self, tag):
-        return (f'bash -c "$(curl -fsSL https://github.com/kevinorr-dev/labrack/releases/download/{tag}/labrack)" '
-                "labrack up mailpit")
+        return (f'labrack_script=$(curl -fsSL https://github.com/kevinorr-dev/labrack/releases/download/{tag}/labrack) '
+                '&& bash -c "$labrack_script" labrack up mailpit')
 
     def test_before_the_first_production_release(self):
         channels, mailpit, page = self.site([release("v0.1.0-rc.1", True), release("v0.1.0", draft=True)])

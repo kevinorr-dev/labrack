@@ -72,22 +72,24 @@ class Release(unittest.TestCase):
                "LOG": str(work / "log"), "SERVED": str(work)}
         command = generate.command("kevinorr-dev/labrack", TAG, "mailpit") + " --help"
 
-        def run():
+        def run(*downloads):
             (work / "log").write_text("")
             done = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True,
                                   stdin=subprocess.DEVNULL)
             self.assertEqual((work / "log").read_text().splitlines(),
-                             [f"{DOWNLOADS}/{TAG}/{name}" for name in ("labrack", NAME, "SHA256SUMS")])
+                             [f"{DOWNLOADS}/{TAG}/{name}" for name in downloads])
             return done
 
-        done = run()
+        done = run("labrack", NAME, "SHA256SUMS")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("usage", done.stdout)
         with open(work / "kevinorr-dev/labrack/releases/download" / TAG / NAME, "ab") as archive:
             archive.write(b"x")
-        done = run()
+        done = run("labrack", NAME, "SHA256SUMS")
         self.assertEqual(done.returncode, 1)
         self.assertIn("nothing was changed", done.stderr)
+        (work / "kevinorr-dev/labrack/releases/download" / TAG / "labrack").unlink()
+        self.assertNotEqual(run("labrack").returncode, 0)
 
     def test_publish_and_site_as_programs(self):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))

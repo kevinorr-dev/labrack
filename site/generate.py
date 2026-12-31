@@ -68,7 +68,7 @@ def released(root, tag):
 
 def command(repository, tag, app):
     url = f"https://github.com/{repository}/releases/download/{tag}/labrack"
-    return f'bash -c "$(curl -fsSL {url})" labrack up {app}'
+    return f'labrack_script=$(curl -fsSL {url}) && bash -c "$labrack_script" labrack up {app}'
 
 
 def section(app):
