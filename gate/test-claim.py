@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import unittest.mock
 
 import harness
@@ -122,6 +123,60 @@ for line in sys.stdin:
         self.assertIsNone(child.poll())
         self.assertIn("rolled back", self.engine_.recover(one))
         self.serves("v1.0.0", "before")
+
+    def test_the_end_of_one_operation_leaves_the_next_ones_files(self):
+        """Another rack starts between the end of an operation and its cleanup, both after success and after failure."""
+        self.ready()
+        for end in ("finish", "give_up"):
+            for failed in (False, True):
+                with self.subTest(end, failed=failed):
+                    first, second = self.instance(), self.instance()
+                    first.begin("restore", "preflight")
+                    done = [first.staging(), first.old()]
+                    for path in done:
+                        path.mkdir()
+                    clean, needed = first.clean, []
+
+                    def next_one(second=second, clean=clean, needed=needed, failed=failed):
+                        second.__init__("mailpit", "default")
+                        for _ in range(1 + failed):  # a failed recovery, and what is to replace it
+                            second.begin("restore", "preflight")
+                            for path in (second.staging(), second.old()):
+                                path.mkdir()
+                                (path / "file").touch()
+                                needed.append(path)
+                        clean()
+                    with unittest.mock.patch.object(first, "clean", next_one):
+                        getattr(first, end)()
+                    self.assertEqual([path.exists() for path in (*needed, *done)], [True] * len(needed) + [False] * 2)
+                    while second.operation:
+                        second.give_up()
+                    self.leaves_nothing_behind()
+
+    def test_nobody_claims_an_instance_while_it_is_cleaned(self):
+        self.ready()
+        first, second = self.instance(), self.instance()
+        first.begin("restore", "preflight")
+        first.old().mkdir()
+        remove, claims = self.engine_.place.remove, []
+
+        def claim():
+            second.__init__("mailpit", "default")
+            second.begin("restore", "preflight")
+
+        def slow(path):
+            claims.append(threading.Thread(target=claim))
+            claims[0].start()
+            claims[0].join(0.5)
+            self.assertTrue(claims[0].is_alive())
+            remove(path)
+        with unittest.mock.patch.object(self.engine_.place, "remove", slow):
+            first.finish()
+        [claimed] = claims
+        claimed.join()
+        self.assertEqual(self.guest.operation()["id"], second.operation["id"])
+        second.finish()
+        self.leaves_nothing_behind()
 
     def test_two_first_installs(self):
         self.guest.publish("v1.0.0")

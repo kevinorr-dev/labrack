@@ -154,21 +154,27 @@ class Instance:
                        "pending_operation": operation["failed_before"]})
         self.clean()
 
+    @contextlib.contextmanager
     def unfinished(self):
-        """The operation and the failed ones before it, whose backups and moved files are still needed."""
-        found, operation = [], self.operation
-        while operation:
-            found.append(operation)
-            operation = operation.get("failed_before")
-        return found
+        """Hold off every claim, and give the operations whose files are needed: one, and the failed ones before it.
+
+        By the time an operation tidies up it has ended, so another rack may have begun the next one. Only state.json
+        tells, not what this process remembers.
+        """
+        with state.locked(paths.APPS):
+            found, operation = [], (state.read(self.dir / "state.json") or {}).get("pending_operation")
+            while operation:
+                found.append(operation)
+                operation = operation.get("failed_before")
+            yield found
 
     def delete(self):
         """Delete the instance, state.json last, so that a deletion that is cut off can be finished."""
-        for path in self.dir.iterdir():
-            if path.name != "state.json":
-                place.remove(path)
-        with state.locked(paths.APPS):
+        with state.locked(paths.APPS):  # an earlier operation may still be about to clean()
             self.check_unchanged()
+            for path in self.dir.iterdir():
+                if path.name != "state.json":
+                    place.remove(path)
             (self.dir / "state.json").unlink()
             for directory in (self.dir, self.dir.parent):
                 with contextlib.suppress(OSError):
@@ -177,9 +183,9 @@ class Instance:
 
     def clean(self):
         """Remove what operations worked with. It comes after the end of one, so a problem here can't fail it."""
-        needed = [operation["id"] for operation in self.unfinished()]
-        with warned("temporary files were not removed"):
-            for path in self.dir.iterdir():
+        with warned("temporary files were not removed"), self.unfinished() as unfinished:
+            needed = [operation["id"] for operation in unfinished]
+            for path in self.dir.iterdir() if self.dir.exists() else ():  # the next operation may have deleted it
                 match = re.fullmatch(r"\.(?:staging|old)-([0-9a-f]{16})", path.name)
                 if match and match[1] not in needed:
                     place.remove(path)
@@ -568,9 +574,9 @@ def automatic_backup(inst, kind):
 
 def prune_bundles(inst):
     """Keep the newest automatic pre-update bundles, and any that an unfinished operation needs."""
-    needed = [(operation.get("backup") or {}).get("path") for operation in inst.unfinished()]
-    automatic = [path for path in inst.backups.glob("pre-update-*") if AUTOMATIC.fullmatch(path.name)]
-    with warned("older automatic backups were not removed"):
+    with warned("older automatic backups were not removed"), inst.unfinished() as unfinished:
+        needed = [(operation.get("backup") or {}).get("path") for operation in unfinished]
+        automatic = [path for path in inst.backups.glob("pre-update-*") if AUTOMATIC.fullmatch(path.name)]
         for old in sorted(automatic)[:-KEEP_BUNDLES]:
             if str(old) not in needed:
                 old.unlink()
@@ -800,8 +806,8 @@ def restore(inst, args):
         inst.stage("applying", target=target, mounts=mounts)
         inst.play("restore", "place", labrack_dir=str(inst.dir), labrack_staging=str(staging),
                   labrack_old=str(inst.old()), labrack_mounts=mounts)
-        deploy(inst, target, ENGINE)
         inst.backups.mkdir(0o700, exist_ok=True)
+        deploy(inst, target, ENGINE)
     say(f"{inst.label}: restored {source}; {current(inst)}")
 
 
