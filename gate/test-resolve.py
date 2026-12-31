@@ -36,7 +36,8 @@ class Resolve(harness.unittest.TestCase):
             self.assertEqual(found["app_version"], "v2.0.10", releases)
         self.assertEqual(found["artifacts"], {"mailpit": {
             "type": "oci", "image": "docker.io/axllent/mailpit", "tag": "v2.0.10", "digest": digest}})
-        self.assertEqual((found["download_size"], found["ignored_tags"]), (5001, []))
+        self.assertEqual((found["download_size"], found["ignored_tags"]),
+                         (5000 + self.upstream.config_size("v2.0.10"), []))
 
     def test_a_tag_that_is_no_version_is_reported(self):
         self.upstream.releases("axllent/mailpit", ["v1.0.0", "nightly"])
@@ -140,8 +141,9 @@ class Resolve(harness.unittest.TestCase):
             if not old:
                 return path
             for parent, answer in list(self.upstream.answers.items()):
-                if parent.startswith("/v2/") and old.encode() in answer[2]:
-                    change(parent, answer[2].replace(b"sha256:" + old.encode(), new.encode()))
+                if old.encode() in answer[2]:
+                    change(parent, harness.re.sub(rb'sha256:%s", "size": \d+' % old.encode(),
+                                                  b'%s", "size": %d' % (new.encode(), len(body)), answer[2]))
             self.upstream.put(start + new, body)
             return start + new
         for path in [path for path, answer in self.upstream.answers.items() if answer[2][:1] in b"[{"]:
@@ -187,13 +189,14 @@ class Resolve(harness.unittest.TestCase):
         self.upstream.image("v1.0.0", platforms=["linux/amd64"])
         paths = [path for path in self.upstream.answers if path.startswith("/v2/")]
         self.assertEqual(len(paths), 3)
+        size = 1000 + self.upstream.config_size("v1.0.0")
         zeros = "sha256:" + "0" * 64
         for path in paths:
             answer = self.upstream.answers[path]
             right = "sha256:" + harness.hashlib.sha256(answer[2]).hexdigest()
             for headers in ({}, {"Docker_Content_Digest": right}):
                 self.upstream.put(path, answer[2], **headers)
-                self.assertEqual(self.app()["download_size"], 1001)
+                self.assertEqual(self.app()["download_size"], size)
             for headers in ({"Docker_Content_Digest": zeros},
                             {"Docker_Content_Digest": right, "docker_content_digest": zeros}):
                 with self.subTest(path, headers=headers):
@@ -201,15 +204,16 @@ class Resolve(harness.unittest.TestCase):
                     self.refuses(f"{path}: conflicting metadata: the content is {right}, the registry says "
                                  f"{list(headers.values())[-1]}")
             self.upstream.answers[path] = answer
-        self.assertEqual(self.app()["download_size"], 1001)
+        self.assertEqual(self.app()["download_size"], size)
 
     def test_single_platform_image(self):
         self.upstream.releases("axllent/mailpit", ["v1.0.0"])
-        config = self.upstream.put("/config", {"os": "linux", "architecture": "arm64"})
-        self.upstream.put(f"/v2/axllent/mailpit/blobs/{config}", {"os": "linux", "architecture": "arm64"})
+        content = b'{"os": "linux", "architecture": "arm64"}'
+        config = self.upstream.put("/config", content)
+        self.upstream.put(f"/v2/axllent/mailpit/blobs/{config}", content)
         self.upstream.put("/v2/axllent/mailpit/manifests/v1.0.0",
-                          {"config": {"digest": config, "size": 1}, "layers": [{"size": 2}]})
-        self.assertEqual(self.app(arch="arm64")["download_size"], 3)
+                          {"config": {"digest": config, "size": len(content)}, "layers": [{"digest": config, "size": 2}]})
+        self.assertEqual(self.app(arch="arm64")["download_size"], len(content) + 2)
         self.refuses("no linux/amd64 image", "linux/arm64")
 
     def test_an_index_that_does_not_fit_its_images(self):
@@ -262,15 +266,64 @@ class Resolve(harness.unittest.TestCase):
         for size in (-1, -99999, 1.5, 1e3, "1000", None, True, [1]):
             with self.subTest(size=size):
                 self.upstream.releases("axllent/mailpit", ["v1.0.0"])
-                for part in ({"size": size}, {"config_size": size}):
+                for part in ({"size": size}, {"config_size": size}, {"manifest_size": size}):
                     self.upstream.image("v1.0.0", **part)
                     self.refuses("docker.io/axllent/mailpit:v1.0.0", "malformed", f"size {size!r} is not a number of")
                 release["assets"][0]["size"] = size
                 self.upstream.releases("kevinorr-dev/labrack", [release])
                 with self.assertRaisesRegex(Failure, "v0.2.0 of kevinorr-dev/labrack is malformed: .*is not a number"):
                     resolve.engine("kevinorr-dev/labrack")
-        self.upstream.image("v1.0.0", size=0, config_size=0)
-        self.assertEqual(self.app()["download_size"], 0)
+        self.upstream.image("v1.0.0", size=0)
+        self.assertEqual(self.app()["download_size"], self.upstream.config_size("v1.0.0"))
+
+    def test_sizes_that_are_not_those_of_the_content(self):
+        """Of each document that is read. An index and GitHub may leave a size out, and then nothing contradicts it."""
+        self.upstream.releases("axllent/mailpit", ["v1.0.0"])
+        for claim in ("config_size", "manifest_size"):
+            for size in (0, 1, 1 << 40):
+                with self.subTest(claim, size=size):
+                    self.upstream.image("v1.0.0", **{claim: size})
+                    self.refuses("/v2/axllent/mailpit/", "conflicting metadata: the content has", f"registry says {size}")
+        self.upstream.image("v1.0.0")
+        path = "/v2/axllent/mailpit/manifests/v1.0.0"
+        index = harness.json.loads(self.upstream.answers[path][2])
+        first = index["manifests"][0]
+        for other, fits in (({}, True), ({"size": 1}, False)):  # the same image again, for this platform or another
+            for platform in (first["platform"], {"os": "linux", "architecture": "s390x"}):
+                for order in (1, -1):
+                    with self.subTest(other=other, platform=platform, order=order):
+                        self.upstream.put(path, {"manifests": [first, first | other | {"platform": platform}][::order]})
+                        if fits:
+                            self.app()
+                        else:
+                            self.refuses("conflicting metadata: the content has", "the registry says 1")
+        del first["size"]
+        self.upstream.put(path, index)
+        self.assertEqual(self.app()["app_version"], "v1.0.0")
+        repository, release = "kevinorr-dev/labrack", self.upstream.engine("v0.2.0")
+        archive, sums = release["assets"]
+        for size in (0, archive["size"], None):
+            sums["size"] = size
+            self.upstream.releases(repository, [release])
+            if size is None:
+                self.assertEqual(resolve.engine(repository)["release"], "v0.2.0")
+                continue
+            with self.assertRaisesRegex(Failure, "/v0.2.0/SHA256SUMS: conflicting metadata: the content has 88 bytes, "
+                                                 f"GitHub says {size}$"):
+                resolve.engine(repository)
+
+    def test_an_image_whose_layers_have_no_digest(self):
+        self.upstream.releases("axllent/mailpit", ["v1.0.0"])
+        good = {"digest": "sha256:" + "0" * 64, "size": 1}
+        for layers, text in (([], "the image has no layers"), ([{"size": 1}], "KeyError('digest')"),
+                             ([good, {"size": 1}], "KeyError('digest')"), ([good | {"digest": None}], "TypeError"),
+                             ([good | {"digest": "sha256:0"}], "'sha256:0' is not a SHA-256 digest"),
+                             ([good | {"digest": "latest"}, good], "'latest' is not a SHA-256 digest"), (None, "layers")):
+            with self.subTest(layers=layers):
+                self.upstream.image("v1.0.0", layers=layers)
+                self.refuses("docker.io/axllent/mailpit:v1.0.0: the registry's manifest is malformed", text)
+        self.upstream.image("v1.0.0", layers=[good, good])
+        self.assertEqual(self.app()["download_size"], self.upstream.config_size("v1.0.0") + 2)
 
     def test_registry_tags_as_the_source(self):
         self.upstream.put("/v2/axllent/mailpit/tags/list?n=1000", {"tags": ["latest", "1", "1.9", "1.10.1", "1.11"]},

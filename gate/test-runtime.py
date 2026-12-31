@@ -95,7 +95,7 @@ class Runtime(unittest.TestCase):
         (root / "ansible").mkdir()
         (root / "ansible/engine.json").write_text(f'{{"contract": {engines.CONTRACT}}}')
 
-        def download(_, path, __):
+        def download(_, path, *__):
             with engines.tarfile.open(path, "w") as tar:
                 for child in root.iterdir():
                     tar.add(child, child.name)
@@ -103,7 +103,7 @@ class Runtime(unittest.TestCase):
             (final / "first").touch()
         with unittest.mock.patch.object(engines.fetch, "download", download), \
                 unittest.mock.patch.object(runtime, "ensure"):
-            self.assertEqual(engines.install({"release": "v0.2.0", "url": "", "sha256": ""}, "id"), final)
+            self.assertEqual(engines.install({"release": "v0.2.0", "url": "", "sha256": "", "size": 0}, "id"), final)
         self.assertTrue((final / "first").exists())
         self.assertEqual([path.name for path in paths.ENGINES.iterdir()], ["v0.2.0"])
 

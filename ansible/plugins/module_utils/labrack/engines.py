@@ -33,7 +33,7 @@ def install(release, operation_id):
         shutil.rmtree(temp, ignore_errors=True)
         temp.mkdir(0o755, parents=True)
         try:
-            fetch.download(release["url"], temp / "archive", release["sha256"])
+            fetch.download(release["url"], temp / "archive", release["sha256"], release["size"])
             with tarfile.open(temp / "archive") as tar:
                 tar.extractall(temp / "tree", filter="data")
             tops = list((temp / "tree").iterdir())

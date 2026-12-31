@@ -74,18 +74,21 @@ def parse(url, body):
         raise Failure(f"{url}: the answer is not JSON: {error}") from None
 
 
-def download(url, path, sha256):
-    """Write the URL to path, which must not exist, and check its digest."""
+def download(url, path, sha256, size=None):
+    """Write the URL to path, which must not exist, and check its digest, and its size when that is known."""
     digest = hashlib.sha256()
     try:
         with _open(url, {}) as answer, open(path, "xb") as out:
             while chunk := answer.read(1 << 20):
                 digest.update(chunk)
                 out.write(chunk)
-            _check_whole(url, answer, out.tell())
+            received = out.tell()
+            _check_whole(url, answer, received)
     except urllib.error.HTTPError as error:
         raise Failure(f"{url}: HTTP {error.code} {error.reason}") from None
     except (OSError, http.client.HTTPException) as error:
         raise Failure(f"{url}: download failed: {error}") from None
     if digest.hexdigest() != sha256:
         raise Failure(f"{url}: SHA-256 is {digest.hexdigest()}, expected {sha256}")
+    if size not in (None, received):
+        raise Failure(f"{url}: conflicting metadata: the content has {received} bytes, its release says {size}")

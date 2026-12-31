@@ -75,10 +75,11 @@ class Update(harness.GuestCase):
 
     def test_twice_the_backup_and_images_have_to_fit(self):
         """To the byte, in `--check` and in the update itself, with and without a new engine."""
-        image = 7_000_000
+        layer = 7_000_000
         self.install("v1.0.0")
         self.guest.send("before")
-        self.guest.publish("v2.0.0", "v1.0.0", size=image - 1)
+        self.guest.publish("v2.0.0", "v1.0.0", size=layer)
+        image = layer + self.upstream.config_size("v2.0.0")
         release = self.upstream.engine("v0.2.0")
         self.upstream.releases("kevinorr-dev/labrack", [release])
         (self.guest.dir() / "data/mail/attachment").write_bytes(b"x" * 3_000_000)
@@ -234,6 +235,18 @@ class Update(harness.GuestCase):
         self.publish_engine(change=lambda tree: (tree / "ansible/engine.json").write_text('{"contract": 2}'))
         self.fails(self.guest.rack("update"), "contract 2")
         self.assertEqual([path.name for path in self.guest.engine.parent.iterdir()], ["v0.1.0"])
+        self.settled("v1.0.0")
+
+    def test_an_engine_whose_size_is_not_what_its_release_says(self):
+        """The size decides how much space the update asks for, so a wrong one ends it before anything changes."""
+        self.ready()
+        release = self.upstream.engine("v0.2.0")
+        for size in (0, release["assets"][0]["size"] + 1):
+            release["assets"][0]["size"] = size
+            self.upstream.releases("kevinorr-dev/labrack", [release])
+            self.fails(self.guest.rack("update"), "failed during preflight", "conflicting metadata: the content has",
+                       f"its release says {size}")
+            self.assertEqual([path.name for path in self.guest.engine.parent.iterdir()], ["v0.1.0"])
         self.settled("v1.0.0")
 
     # Failures

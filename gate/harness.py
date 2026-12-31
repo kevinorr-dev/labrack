@@ -159,9 +159,10 @@ class Upstream:
             self.put(path if number == 1 else f"{path}&page={number}", body, **headers)
 
     def image(self, tag, name="axllent/mailpit", platforms=("linux/amd64", "linux/arm64"), size=1000,
-              config_size=1):
-        """Publish an image. Returns its digest.
+              **claims):
+        """Publish an image with one layer of that size. Returns its digest.
 
+        The sizes are the true ones, unless config_size or manifest_size is given.
         A platform is os/architecture[/variant], or a pair of what the index says and what the image's config says.
         """
         def described(platform):
@@ -171,18 +172,27 @@ class Upstream:
             body = json.dumps(value).encode()
             digest = "sha256:" + hashlib.sha256(body).hexdigest()
             self.put(f"/v2/{name}/{kind}/{digest}", body)
-            return digest
+            return digest, len(body)
         manifests = []
         for number, platform in enumerate(platforms):
             stated, actual = (platform, platform) if isinstance(platform, str) else platform
-            config = blob("blobs", {"for": f"{tag} {number}", **described(actual)})
-            digest = blob("manifests", {"config": {"digest": config, "size": config_size},
-                                        "layers": [{"size": size}]})
-            manifests.append({"digest": digest, "platform": described(stated)})
+            config, length = blob("blobs", {"for": f"{tag} {number}", **described(actual)})
+            layer = {"digest": "sha256:" + hashlib.sha256(tag.encode()).hexdigest(), "size": size}
+            digest, length = blob("manifests", {"config": {"digest": config,
+                                                           "size": claims.get("config_size", length)},
+                                                "layers": claims.get("layers", [layer])})
+            manifests.append({"digest": digest, "size": claims.get("manifest_size", length),
+                              "platform": described(stated)})
         index = json.dumps({"tag": tag, "manifests": manifests}).encode()
         digest = "sha256:" + hashlib.sha256(index).hexdigest()
         self.put(f"/v2/{name}/manifests/{tag}", index, Docker_Content_Digest=digest)
         return digest
+
+    def config_size(self, tag, name="axllent/mailpit"):
+        """What the first platform's image config adds to the download of a published image."""
+        [size] = [len(answer[2]) for path, answer in self.answers.items()
+                  if path.startswith(f"/v2/{name}/blobs/") and f'"{tag} 0"'.encode() in answer[2]]
+        return size
 
     def engine(self, tag, change=lambda tree: None):
         """Publish this checkout, with a change, as a Labrack release."""
@@ -194,11 +204,12 @@ class Upstream:
                 for path in sorted(tree.iterdir()):
                     tar.add(path, path.name)
         archive, digest = f"labrack-{tag}.tar.gz", hashlib.sha256(data.getvalue()).hexdigest()
-        self.put(f"/{tag}/{archive}", data.getvalue())
-        self.put(f"/{tag}/SHA256SUMS", f"{digest}  {archive}\n".encode())
+        files = {archive: data.getvalue(), "SHA256SUMS": f"{digest}  {archive}\n".encode()}
+        for name, content in files.items():
+            self.put(f"/{tag}/{name}", content)
         return {"tag_name": tag, "assets": [
-            {"name": name, "browser_download_url": f"{self.url}/{tag}/{name}", "size": len(data.getvalue())}
-            for name in (archive, "SHA256SUMS")]}
+            {"name": name, "browser_download_url": f"{self.url}/{tag}/{name}", "size": len(content)}
+            for name, content in files.items()]}
 
 
 def free_port():

@@ -95,12 +95,15 @@ def _github_get(url):
         raise Failure(f"{url}: HTTP {error.code} {error.reason}") from None
 
 
-def _verify(url, body, claims, source):
-    """The digest of what was downloaded, which has to be the one of every claim that was made."""
+def _verify(url, body, claims, source, sizes=()):
+    """The digest of what was downloaded. It and the size have to be those of every claim that was made."""
     digest = "sha256:" + hashlib.sha256(body).hexdigest()
     for stated in claims:
         if stated and stated != digest:
             raise Failure(f"{url}: conflicting metadata: the content is {digest}, {source} says {stated}")
+    for size in sizes:
+        if _bytes(size) != len(body):
+            raise Failure(f"{url}: conflicting metadata: the content has {len(body)} bytes, {source} says {size}")
     return digest
 
 
@@ -157,12 +160,13 @@ class Registry:
             found += tags
         return sorted(set(found))
 
-    def _read(self, kind, reference):
-        """A manifest or blob as (JSON, digest), checked against the digest it was asked for and served with."""
+    def _read(self, kind, reference, sizes=()):
+        """A manifest or blob as (JSON, digest), checked against the digests and sizes that were given for it."""
         url = f"{self.base}/v2/{self.name}/{kind}/{quote(reference, safe=':')}"
         body, headers = self.get(url)
         asked = [reference] if reference.startswith("sha256:") else []
-        digest = _verify(url, body, asked + headers.get_all("Docker-Content-Digest", []), "the registry")
+        digest = _verify(url, body, asked + headers.get_all("Docker-Content-Digest", []), "the registry",
+                         sizes)
         answer = fetch.parse(url, body)
         if not isinstance(answer, dict):
             raise Failure(f"{url}: expected an object")
@@ -178,8 +182,10 @@ class Registry:
             image, stated = top, None
             if "manifests" in top:
                 stated, chosen = self._choose(tag, top["manifests"], arch)
-                image, _ = self._read("manifests", _sha256(chosen))
-            config, _ = self._read("blobs", _sha256(image["config"]["digest"]))
+                image, _ = self._read("manifests", _sha256(chosen), [
+                    item["size"] for item in top["manifests"] if item.get("digest") == chosen and "size" in item])
+            size = _bytes(image["config"]["size"])
+            config, _ = self._read("blobs", _sha256(image["config"]["digest"]), [size])
             actual = _platform(config)
             # A config may leave out the variant that the index gives.
             if stated and actual != stated and (config.get("variant") or actual[:2] != stated[:2]):
@@ -187,7 +193,11 @@ class Registry:
                               f"and that image's config says {_named(actual)}")
             if _rank(actual, arch) is None:
                 raise Failure(f"{self.image}:{tag} has no linux/{arch} image (it has {_named(actual)})")
-            size = _bytes(image["config"]["size"]) + sum(_bytes(layer["size"]) for layer in image["layers"])
+            if not image["layers"]:
+                raise ValueError("the image has no layers")
+            for layer in image["layers"]:
+                _sha256(layer["digest"])
+                size += _bytes(layer["size"])
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise Failure(f"{self.image}:{tag}: the registry's manifest is malformed: {error!r}") from None
         return digest, size
@@ -342,7 +352,8 @@ def engine(repository):
         if not isinstance(url, str) or not isinstance(listed["browser_download_url"], str):
             raise ValueError("an asset has no browser_download_url")
         body = _github_get(listed["browser_download_url"])[0]
-        _verify(listed["browser_download_url"], body, [listed["digest"]], "GitHub")
+        _verify(listed["browser_download_url"], body, [listed["digest"]], "GitHub",
+                [] if listed["size"] is None else [listed["size"]])
         sums = body.decode()
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise Failure(f"{source} is malformed: {error!r}") from None
