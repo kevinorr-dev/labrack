@@ -43,7 +43,11 @@ def install(release, operation_id):
             check(root)
             root.chmod(0o755)
             os.sync()
-            root.rename(final)
+            try:
+                root.rename(final)
+            except OSError:
+                if not final.exists():  # else another instance's update unpacked the same release first
+                    raise
             state.sync_dir(paths.ENGINES)
         except (OSError, tarfile.TarError) as error:
             raise Failure(f"engine {release['release']} can't be unpacked: {error}") from None

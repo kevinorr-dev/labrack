@@ -3,6 +3,8 @@
 The state file is the only coordination between runs: no lock files. `pending_operation` names the process that owns
 it, so a later run can tell an operation in progress from an interrupted one.
 """
+import contextlib
+import fcntl
 import json
 import os
 import signal
@@ -31,6 +33,20 @@ def read(path):
     if not isinstance(state, dict) or state.get("schema_version") != SCHEMA:
         raise Failure(f"{path}: schema_version must be {SCHEMA}")
     return state
+
+
+@contextlib.contextmanager
+def locked(directory):
+    """Hold the only lock on a directory while something in it is checked and replaced.
+
+    The lock is on the directory itself, so there is no lock file, and the kernel drops it when its process ends.
+    """
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def sync_dir(path):

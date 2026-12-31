@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from . import Failure, fetch, paths
+from . import Failure, fetch, paths, state
 
 PINS = ("ansible/engine.json", "ansible/requirements.txt", "ansible/collections/manifest.json")
 
@@ -39,8 +39,9 @@ def ensure(engine):
     if is_ready(engine):
         return
     print(f"rack: preparing the Ansible runtime {final}", flush=True)
-    part = final.with_name(f".part-{os.getpid()}")
-    shutil.rmtree(part, ignore_errors=True)
+    part, broken = final.with_name(f".part-{os.getpid()}"), final.with_name(f".broken-{os.getpid()}")
+    for leftover in (part, broken):
+        shutil.rmtree(leftover, ignore_errors=True)
     downloads = part / "downloads"
     downloads.mkdir(0o755, parents=True)
     env = {**os.environ, "ANSIBLE_HOME": str(part / "home"), "PYTHONWARNINGS": "ignore",
@@ -63,14 +64,16 @@ def ensure(engine):
         shutil.rmtree(part / "home", ignore_errors=True)
         (part / "ready").touch()
         os.sync()
-        shutil.rmtree(final, ignore_errors=True)
-        try:
+        with state.locked(paths.RUNTIMES):
+            if is_ready(engine):
+                return  # another run finished the same one first, and may be using it
+            if os.path.lexists(final):
+                final.rename(broken)
             part.rename(final)
-        except OSError:
-            if not is_ready(engine):  # else another run finished the same one first
-                raise
+            state.sync_dir(paths.RUNTIMES)
     finally:
-        shutil.rmtree(part, ignore_errors=True)
+        for leftover in (part, broken):
+            shutil.rmtree(leftover, ignore_errors=True)
 
 
 def _run(command, env):
