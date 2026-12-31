@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Publish a release of this repository.
+
+    release/publish.py rc
+    release/publish.py production --version vX.Y.Z --ref <ref> --tree <checkout of the ref>
+
+`rc` publishes this checkout's commit as the next release candidate. `production` publishes the commit that is checked
+out in --tree. The archive is built by that tree's own release/archive.py.
+
+A release is made as a draft, gets every asset and is then published, because publishing locks its assets. A run that
+failed before that leaves the draft, which the next run of the same tag takes over.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from release import github, tags  # noqa: E402
+
+NOTES = {True: "Release candidate: a testing build of `main`. Don't use it for anything you want to keep.",
+         False: "Production release."}
+
+
+def build(tree, tag, target):
+    """The assets of a release of a checkout. Its code gets no token."""
+    env = {name: value for name, value in os.environ.items() if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    subprocess.run([sys.executable, "-B", tree / "release/archive.py", tag, target], env=env, check=True)
+    return [target / name for name in (f"labrack-{tag}.tar.gz", "labrack", "SHA256SUMS")]
+
+
+def publish(api, releases, tag, commit, assets, prerelease):
+    """Publish these files as the release of a new tag on a commit."""
+    fields = {"tag_name": tag, "target_commitish": commit, "prerelease": prerelease,
+              "name": f"{tag} (testing build)" if prerelease else tag, "body": NOTES[prerelease]}
+    try:
+        draft = next((release for release in releases if release["draft"] and release["tag_name"] == tag), None)
+        draft = api.update(draft, fields) if draft else api.create({**fields, "draft": True})
+        names = {path.name for path in assets}
+        for asset in draft["assets"]:
+            if asset["name"] in names:
+                api.delete_asset(asset)
+        for path in assets:
+            api.upload(draft, path)
+        api.update(draft, {**fields, "draft": False, "make_latest": "false" if prerelease else "true"})
+    except github.Failure as problem:
+        if "HTTP 403" in str(problem) or "HTTP 404" in str(problem):
+            raise github.Failure(
+                f"{problem}\nIf {commit} has other files in .github/workflows/ than main, GitHub doesn't let a "
+                "workflow's token tag it. Release a commit whose workflows are those of main.") from None
+        raise
+
+
+def candidate(api, builder, tree, commit, target):
+    releases = api.releases()
+    tag = tags.next_rc(releases, api.tags())
+    publish(api, releases, tag, commit, builder(tree, tag, target), prerelease=True)
+    return tag
+
+
+def production(api, builder, version, ref, tree, commit, target, branch):
+    """`branch` is what the workflow was started on. Only main can deploy the site that has to follow."""
+    if branch != "refs/heads/main":
+        raise ValueError(f"start this workflow on main, not {branch}: only main can deploy the site")
+    if not ref.strip():
+        raise ValueError("give the tested commit or release candidate as the ref")
+    releases = api.releases()
+    tags.check_production(version, releases, api.tags())
+    publish(api, releases, version, commit, builder(tree, version, target), prerelease=False)
+    return version
+
+
+def head(tree):
+    return subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    kinds = parser.add_subparsers(dest="kind", required=True)
+    kinds.add_parser("rc")
+    full = kinds.add_parser("production")
+    full.add_argument("--version", required=True)
+    full.add_argument("--ref", required=True)
+    full.add_argument("--tree", type=Path, required=True)
+    args = parser.parse_args()
+    api = github.GitHub(json.loads((ROOT / "ansible/engine.json").read_text())["repository"])
+    try:
+        with tempfile.TemporaryDirectory() as target:
+            if args.kind == "rc":
+                tag = candidate(api, build, ROOT, head(ROOT), Path(target))
+            else:
+                tree = args.tree.resolve()
+                tag = production(api, build, args.version, args.ref, tree, head(tree), Path(target),
+                                 os.environ.get("GITHUB_REF", ""))
+    except (ValueError, OSError, github.Failure, subprocess.CalledProcessError) as problem:
+        sys.exit(f"publish.py: {problem}")
+    print(f"published {tag}")
+
+
+if __name__ == "__main__":
+    main()
