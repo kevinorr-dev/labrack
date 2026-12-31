@@ -42,6 +42,6 @@ restores them, so a change is proved on real hosts before it merges. The cluster
 | Path | What it holds |
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | How to work in this repository |
-| [`gate/`](gate/) | Tests that run on every pull request: `bash gate/test.sh` |
+| [`gate/`](gate/README.md) | Tests that run on every pull request, by tier, and the proofs kept from earlier work |
 | [`.sinew/redact`](.sinew/redact) | Replaces private lab values in text before it is published |
 | [`.githooks/pre-push`](.githooks/pre-push) | Refuses a push whose commits hold a private lab value |
