@@ -296,6 +296,74 @@ class Restore(harness.GuestCase):
         [container] = self.guest.containers().values()
         self.assertEqual(container["volumes"]["/library"], str(other))
 
+    def test_a_host_directory_that_something_else_writes_to(self):
+        """Before the restore puts its files there or after it, a restore that is undone takes back only its own."""
+        harness.add_mount_app(self.guest.engine)
+        library, other = self.guest.root / "library", self.guest.root / "other"
+        (library / "sub").mkdir(parents=True)
+        for name in ("note", "sub/page"):
+            (library / name).write_text("ours")
+        self.guest.publish("v1.0.0")
+        self.guest.settings(app="notes", library=str(library))
+        self.ok(self.guest.rack("install", "--app", "notes"))
+        self.ok(self.guest.rack("backup", "--include-mounts"))
+        [bundle] = self.guest.bundles("manual-*", app="notes")
+        engine = self.engine()
+        play, prior = engine.Instance.play, self.guest.containers()
+
+        def restored(act, early, **options):
+            """Restore, with act() right before the files are put there or right after, and return what is there."""
+            def played(inst, playbook, step, *args, **variables):
+                if step == "place" and early:
+                    act()
+                result = play(inst, playbook, step, *args, **variables)
+                if step == "place" and not early:
+                    act()
+                    raise options.get("error") or engine.Failure("forced")
+                return result
+            with harness.unittest.mock.patch.object(engine.Instance, "play", played):
+                self.command(engine, "restore", bundle, "--map-path", f"{library}={other}",
+                             inst=engine.Instance("notes", "default"))
+
+        def theirs(*names):
+            other.mkdir(exist_ok=True)
+            for name in names:
+                (other / name).write_text("theirs")
+
+        def left(*names):
+            self.assertEqual(sorted(str(path.relative_to(other)) for path in other.rglob("*")), sorted(names))
+            self.assertEqual({(other / name).read_text() for name in names if (other / name).is_file()}, {"theirs"})
+            self.assertEqual([container["volumes"]["/library"] for container in self.guest.containers().values()],
+                             [str(library)])
+            self.assertEqual(engine.Instance("notes", "default").state["status"], "installed")
+            self.assertIsNone(engine.Instance("notes", "default").operation)
+        with self.assertRaisesRegex(engine.Failure, f"{other} is not an empty directory; rolled back"):
+            restored(lambda: theirs("theirs"), early=True)
+        left("theirs")
+        with self.assertRaisesRegex(engine.Failure, f"{other} is not empty; use --map-path"):  # and again
+            restored(lambda: None, early=True)
+        left("theirs")
+        (other / "theirs").unlink()
+        with self.assertRaisesRegex(engine.Failure, "forced; rolled back"):
+            restored(lambda: theirs("theirs", "sub/theirs", "note"), early=False)
+        left("theirs", "sub", "sub/theirs", "note")
+        engine.shutil.rmtree(other)
+        with self.assertRaises(KeyboardInterrupt):  # cut off, and undone twice, as the first time doesn't end well
+            restored(lambda: theirs("theirs"), early=False, error=KeyboardInterrupt())
+        self.assertTrue((other / "sub/page").exists())
+        self.guest.set("faults", [{"match": " up ", "do": "fail"}])
+        with self.assertRaisesRegex(engine.Failure, "recovery_failed"):
+            self.command(engine, "recover", inst=engine.Instance("notes", "default"))
+        self.guest.set("faults", [])
+        theirs("note")
+        self.command(engine, "recover", inst=engine.Instance("notes", "default"))
+        left("theirs", "note")
+        engine.shutil.rmtree(other)
+        self.command(engine, "restore", bundle, "--map-path", f"{library}={other}",
+                     inst=engine.Instance("notes", "default"))
+        self.assertEqual(sorted(str(path.relative_to(other)) for path in other.rglob("*")), ["note", "sub", "sub/page"])
+        self.assertNotEqual(self.guest.containers(), prior)
+
 
 if __name__ == "__main__":
     harness.main()

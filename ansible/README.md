@@ -42,6 +42,10 @@ between.) The next command finds one whose process is gone, and brings the insta
 A restore goes through the same stages except `committed`: its last deploy, with the normal restart policy, is still part
 of `verifying`, so until the restore has ended a failure puts everything back.
 
+A host directory outside the instance can have other writers. A restore puts files only into an empty one, replaces
+nothing there, and records in `.old-<id>/` what it put. Undoing it takes back exactly that: files that something else
+added or changed stay, and `rack` names the directory.
+
 When putting it back fails too, the state is `recovery_failed` and the app stays stopped. `rack recover` tries again,
 and `rack restore <bundle>` starts from any bundle. `rack install`, `rack restore` and `rack remove` replace a failed
 recovery only when they succeed: until then `failed_before` keeps it, with its backup, and `rack recover` still works.

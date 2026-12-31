@@ -17,7 +17,7 @@ def main():
             place.undo(values["instance"], values["old"])
         else:
             for name, target in values["mounts"].items():
-                place.fill(os.path.join(values["staging"], "mounts", name), target)
+                place.fill(os.path.join(values["staging"], "mounts", name), target, values["old"], name)
             place.place(values["instance"], values["staging"], values["old"])
             place.remove(values["staging"])
     except (Failure, OSError) as error:

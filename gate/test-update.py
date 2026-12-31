@@ -88,7 +88,8 @@ class Update(harness.GuestCase):
                 with self.subTest(content, flags=flags):
                     before = self.guest.tree()
                     done = self.fails(self.guest.rack("update", *flags, "--check"), text)
-                    self.assertEqual((done.stdout, self.guest.tree(), self.guest.containers()), ("", before, containers))
+                    self.assertEqual((done.stdout, self.guest.tree()), ("", before))
+                    self.assertEqual(self.guest.containers(), containers)
                     done = self.fails(self.guest.rack("update", *flags), "failed during preflight", text)
                     self.assertNotIn("no-colon", done.stdout + done.stderr)
                     self.assertEqual((self.guest.state(), self.guest.bundles(), self.guest.containers()),

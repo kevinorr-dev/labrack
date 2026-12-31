@@ -430,8 +430,10 @@ def roll_back(inst):
     """Put back the data from the verified backup, and the version and engine that state.json still names."""
     operation = inst.operation
     containers.stop(inst.project)
-    for target in (operation.get("mounts") or {}).values():
-        empty(Path(target))
+    for name, target in (operation.get("mounts") or {}).items():
+        if place.withdraw(target, inst.old(), name):
+            say(f"{inst.label}: warning: {target} holds files that this restore did not put there, or that have "
+                "changed since; they were left as they are")
     redeploy = operation["prior_status"] == "installed"
     saved = operation.get("backup")
     common = {"labrack_old": str(inst.old()), "labrack_staging": str(inst.staging()), "labrack_mounts": {},
@@ -447,12 +449,6 @@ def roll_back(inst):
     inst.give_up()
     prune_bundles(inst)
     return f"rolled back; {current(inst)}"
-
-
-def empty(directory):
-    if directory.is_dir():
-        for child in directory.iterdir():
-            place.remove(child)
 
 
 @contextlib.contextmanager

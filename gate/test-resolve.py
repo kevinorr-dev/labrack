@@ -2,6 +2,7 @@
 """Upstream resolution: which version is newest, and that anything less than a complete answer is an error."""
 import gzip
 import random
+import re
 
 import harness
 from labrack import Failure, fetch, resolve, versions
@@ -142,13 +143,13 @@ class Resolve(harness.unittest.TestCase):
                 return path
             for parent, answer in list(self.upstream.answers.items()):
                 if old.encode() in answer[2]:
-                    change(parent, harness.re.sub(rb'sha256:%s", "size": \d+' % old.encode(),
+                    change(parent, re.sub(rb'sha256:%s", "size": \d+' % old.encode(),
                                                   b'%s", "size": %d' % (new.encode(), len(body)), answer[2]))
             self.upstream.put(start + new, body)
             return start + new
         for path in [path for path, answer in self.upstream.answers.items() if answer[2][:1] in b"[{"]:
             text = answers[path][2]
-            for match in harness.re.finditer(rb'"(\w+)": ("[^"]*"|\d+|true|false)', text):
+            for match in re.finditer(rb'"(\w+)": ("[^"]*"|\d+|true|false)', text):
                 key = match[1].decode()
                 seen.add(key)
                 for pair in ((match[0], b'"%s": "other"' % match[1]), (b'"%s": "other"' % match[1], match[0])):
@@ -211,8 +212,8 @@ class Resolve(harness.unittest.TestCase):
         content = b'{"os": "linux", "architecture": "arm64"}'
         config = self.upstream.put("/config", content)
         self.upstream.put(f"/v2/axllent/mailpit/blobs/{config}", content)
-        self.upstream.put("/v2/axllent/mailpit/manifests/v1.0.0",
-                          {"config": {"digest": config, "size": len(content)}, "layers": [{"digest": config, "size": 2}]})
+        self.upstream.put("/v2/axllent/mailpit/manifests/v1.0.0", {
+            "config": {"digest": config, "size": len(content)}, "layers": [{"digest": config, "size": 2}]})
         self.assertEqual(self.app(arch="arm64")["download_size"], len(content) + 2)
         self.refuses("no linux/amd64 image", "linux/arm64")
 
@@ -283,7 +284,8 @@ class Resolve(harness.unittest.TestCase):
             for size in (0, 1, 1 << 40):
                 with self.subTest(claim, size=size):
                     self.upstream.image("v1.0.0", **{claim: size})
-                    self.refuses("/v2/axllent/mailpit/", "conflicting metadata: the content has", f"registry says {size}")
+                    self.refuses("/v2/axllent/mailpit/", "conflicting metadata: the content has",
+                                 f"the registry says {size}")
         self.upstream.image("v1.0.0")
         path = "/v2/axllent/mailpit/manifests/v1.0.0"
         index = harness.json.loads(self.upstream.answers[path][2])
@@ -318,7 +320,8 @@ class Resolve(harness.unittest.TestCase):
         for layers, text in (([], "the image has no layers"), ([{"size": 1}], "KeyError('digest')"),
                              ([good, {"size": 1}], "KeyError('digest')"), ([good | {"digest": None}], "TypeError"),
                              ([good | {"digest": "sha256:0"}], "'sha256:0' is not a SHA-256 digest"),
-                             ([good | {"digest": "latest"}, good], "'latest' is not a SHA-256 digest"), (None, "layers")):
+                             ([good | {"digest": "latest"}, good], "'latest' is not a SHA-256 digest"),
+                             (None, "the image has no layers")):
             with self.subTest(layers=layers):
                 self.upstream.image("v1.0.0", layers=layers)
                 self.refuses("docker.io/axllent/mailpit:v1.0.0: the registry's manifest is malformed", text)
@@ -381,10 +384,11 @@ class Resolve(harness.unittest.TestCase):
             self.assertEqual(versions.debian_compare(one, two), 0)
             for sha in (a, b):
                 items = [("notes", one, a), ("notes", two, sha)]
-                for listed in (items, items[::-1], [*items, ("notes", "0.9", a)], [items[1], ("notes", "3", a), items[0]]):
+                newer, older = ("notes", "3", a), ("notes", "0.9", a)
+                for listed in (items, items[::-1], [*items, older], [items[1], newer, items[0]]):
                     with self.subTest(listed):
                         publish(*listed)
-                        self.refuses(f"conflicting metadata: notes {' and '.join(sorted((one, two)))} are the same version",
+                        self.refuses(f"conflicting metadata: notes {' and '.join(sorted((one, two)))} are the same",
                                      upstream=source, components=component)
         publish(("other", "1", a))
         self.refuses("has no package notes for amd64", upstream=source, components=component)

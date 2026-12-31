@@ -1,12 +1,14 @@
 """Swap a checked, staged bundle into an instance, so that a crash at any point can be undone or repeated."""
 import contextlib
 import ctypes
+import errno
+import json
 import os
 import shutil
 import subprocess
 from pathlib import Path
 
-from . import Failure
+from . import Failure, state
 
 NAMES = ("data", "settings.yml", "secrets.yml")
 
@@ -41,15 +43,21 @@ def identity(path):
 
 
 def publish(source, target):
-    """Rename a file, or raise FileExistsError when something has the new name, however late it came."""
+    """Give a file or directory a new name, or raise FileExistsError when something has it, however late it came."""
     try:
-        os.link(source, target)
+        os.link(source, target, follow_symlinks=False)
     except FileExistsError:
         raise
-    except OSError:  # a filesystem without hard links, such as a network share
+    except OSError:  # a directory, or a filesystem without hard links, such as a network share
         libc, here, no_replace = ctypes.CDLL(None, use_errno=True), -100, 1
         if libc.renameat2(here, os.fsencode(source), here, os.fsencode(target), no_replace):
             code = ctypes.get_errno()
+            if code == errno.EINVAL and os.path.isdir(source) and not os.path.islink(source):
+                # NFS has no such flag. Its plain rename puts a directory in the place of nothing but an empty one.
+                if not os.path.lexists(target):
+                    os.rename(source, target)
+                    return
+                code = errno.EEXIST
             raise OSError(code, os.strerror(code), str(target)) from None
     else:
         os.unlink(source)
@@ -86,12 +94,80 @@ def undo(instance, old):
     os.sync()
 
 
-def fill(source, target):
-    """Copy a restored external directory to where it belongs, which must be absent or empty."""
-    target = Path(target)
-    if target.is_symlink() or target.exists() and (not target.is_dir() or any(target.iterdir())):
-        raise Failure(f"{target} is not an empty directory")
+def _identify(path):
+    """An entry's identity. A directory's is its inode alone, as its time changes with what is put in it."""
+    found = identity(path)
+    return found[:1] if os.path.isdir(path) and not os.path.islink(path) else found
+
+
+def _work(target, old):
+    """Where fill() copies to first: inside the target, to be on its filesystem, under a name no other restore has."""
+    return Path(target) / f".labrack{Path(old).name}"
+
+
+def fill(source, target, old, name):
+    """Copy a restored external directory to where it belongs, which must be absent or empty.
+
+    That directory isn't the instance's, so something else can write there at any moment. Nothing of that is replaced,
+    and what this puts there is recorded in old before it gets its place, so that withdraw() takes back only that.
+    """
+    source, target, old, work = Path(source), Path(target), Path(old), _work(target, old)
+
+    def check():
+        if target.is_symlink() or target.exists() and (not target.is_dir()
+                                                       or any(child != work for child in target.iterdir())):
+            raise Failure(f"{target} is not an empty directory")
+    check()
     target.mkdir(parents=True, exist_ok=True)
-    done = subprocess.run(["cp", "-a", "--", f"{source}/.", str(target)], capture_output=True, text=True)
+    work.mkdir(0o700)
+    done = subprocess.run(["cp", "-a", "--", f"{source}/.", str(work)], capture_output=True, text=True)
     if done.returncode:
         raise Failure(f"can't restore {target}: {done.stderr.strip()}")
+    work.chmod(0o700)
+    check()
+    record = {os.path.relpath(os.path.join(top, child), work): _identify(os.path.join(top, child))
+              for top, dirs, files in os.walk(work) for child in (*dirs, *files)}
+    old.mkdir(0o700, exist_ok=True)
+    state.write(old / f"mount-{name}.json", record)
+    for child in sorted(work.iterdir()):
+        try:
+            publish(child, target / child.name)
+        except FileExistsError:
+            raise Failure(f"{target / child.name} exists already: something else writes to {target}") from None
+    work.rmdir()
+    shutil.copystat(source, target)
+    if os.geteuid() == 0:
+        os.chown(target, source.stat().st_uid, source.stat().st_gid)
+
+
+def withdraw(target, old, name):
+    """Take back what fill() put in an external directory, from wherever it stopped. Safe to run again.
+
+    Whatever was put there or changed by something else stays, in the directories it is in. Returns whether any did.
+    """
+    target, work = Path(target), _work(target, old)
+    if os.path.lexists(work):
+        remove(work)
+    try:
+        record = json.loads((Path(old) / f"mount-{name}.json").read_bytes())
+    except FileNotFoundError:
+        return False  # fill() didn't get as far as putting anything there
+    if not target.is_dir():
+        return False
+    _take_back(target, "", record)
+    return any(target.iterdir())
+
+
+def _take_back(directory, prefix, record):
+    for child in sorted(Path(directory).iterdir()):
+        name = prefix + child.name
+        if name not in record or record[name] != _identify(child):
+            continue
+        if not child.is_dir() or child.is_symlink():
+            child.unlink()
+            continue
+        if os.geteuid() != 0:
+            child.chmod(0o700)
+        _take_back(child, f"{name}/", record)
+        with contextlib.suppress(OSError):  # something else's file is in it
+            child.rmdir()
