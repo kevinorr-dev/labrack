@@ -27,6 +27,7 @@ a fake. `run.py` fails a unit test that starts a program or uses the network, an
   differently, correct the fake and add the unit test that it hid.
 - `fake/ansible.py` follows the steps of `ansible/playbooks/`: change both together. Tests of the engine's commands get
   a whole guest with every fake from `unit/guest.py`. The guest of `integration/harness.py` runs the real programs.
+- Tests of `labrack` get a cluster of two nodes, and an SSH connection to one, from `unit/cluster.py`.
 - A catalog app adds its manifest and render cases. The engine's own tests cover installing, updating and restoring.
 
 ## Time

@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# labrack: install and operate self-hosted apps on Proxmox.
+#
+#   labrack up mailpit                          on a Proxmox node
+#   labrack up mailpit --pve-host <pve-node>    from a workstation, over SSH
+#   labrack up --help                           every option
+#
+# This only gets a release archive, checks its SHA-256 and starts the Python in its node/. The archive is the one of
+# --archive <file>, --ref <commit> --sha256 <digest>, --channel <stable|rc>, or the release this script belongs to. It
+# also runs without a file of its own, as `bash -c "$(curl -fsSL <address>)" labrack up mailpit`.
+set -euo pipefail
+
+LABRACK_RELEASE="${LABRACK_RELEASE:-}"
+GITHUB="${LABRACK_GITHUB:-https://github.com}/kevinorr-dev/labrack"
+SITE="${LABRACK_SITE:-https://kevinorr-dev.github.io/labrack}"
+
+fail() { printf 'labrack: %s\n' "$*" >&2; exit 1; }
+
+# The value of an option in the arguments, as --name value or --name=value.
+flag() {
+  local name=$1; shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      "--$name") [ $# -gt 1 ] && [ -n "$2" ] || fail "--$name needs a value"; printf '%s' "$2"; return ;;
+      "--$name="?*) printf '%s' "${1#*=}"; return ;;
+      "--$name=") fail "--$name needs a value" ;;
+    esac
+    shift
+  done
+}
+
+# The value of LABRACK_<name> in labrack.env, which node/settings.py reads the same way.
+from_file() {
+  [ -r "$settings" ] || return 0
+  sed -nE "s/^[[:space:]]*(export[[:space:]]+)?LABRACK_$1=[[:space:]]*(.*[^[:space:]])[[:space:]]*\$/\2/p" "$settings" \
+    | tail -n 1 | sed -E "s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/"
+}
+
+digest_of() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
+}
+
+# The digest that a SHA256SUMS file gives a name.
+listed() {
+  local found
+  found=$(awk -v name="$2" '$2 == name || $2 == "*" name { print $1 }' "$1")
+  [[ $found =~ ^[0-9a-f]{64}$ ]] || fail "$1 does not have one SHA-256 for $2"
+  printf '%s' "$found"
+}
+
+download() { curl -fsSL --retry 3 --connect-timeout 20 -o "$2" "$1" || fail "$1 can't be downloaded"; }
+
+main() {
+  local archive='' ref='' channel='' sha256='' tag='' name='' work='' found='' tree=''
+  command -v python3 >/dev/null || fail "python3 is needed"
+  if command -v pvesh >/dev/null; then settings=/etc/labrack/labrack.env
+  else settings=${HOME:?}/.config/labrack/labrack.env; fi
+
+  # Flags come before the environment, and that before the file. The first that names an archive also gives its digest.
+  # One assignment on each line: only then does a failure in it end the script.
+  archive=$(flag archive "$@")
+  ref=$(flag ref "$@")
+  channel=$(flag channel "$@")
+  sha256=$(flag sha256 "$@")
+  if [ -z "$archive$ref$channel" ]; then
+    archive=${LABRACK_ARCHIVE:-} ref=${LABRACK_REF:-} channel=${LABRACK_CHANNEL:-} sha256=${sha256:-${LABRACK_SHA256:-}}
+  fi
+  if [ -z "$archive$ref$channel" ]; then
+    archive=$(from_file ARCHIVE) ref=$(from_file REF) channel=$(from_file CHANNEL)
+    sha256=${sha256:-$(from_file SHA256)}
+  fi
+  case "${archive:+a}${ref:+r}${channel:+c}" in
+    ''|a|r|c) ;;
+    *) fail "give one of --archive, --ref and --channel" ;;
+  esac
+  [ -z "$sha256" ] || [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || fail "--sha256 is not a SHA-256 digest"
+
+  if [ -n "$archive" ]; then
+    [ -f "$archive" ] || fail "$archive: no such archive"
+    if [ -z "$sha256" ]; then
+      [ -f "$(dirname "$archive")/SHA256SUMS" ] || fail "$archive has no SHA256SUMS beside it; give its --sha256"
+      sha256=$(listed "$(dirname "$archive")/SHA256SUMS" "$(basename "$archive")")
+    fi
+  elif [ -n "$ref" ]; then
+    [[ $ref =~ ^[0-9a-f]{40}$ ]] || fail "--ref takes a whole commit ID"
+    [ -n "$sha256" ] || fail "--ref needs the --sha256 of that commit's archive"
+  fi
+
+  work=$(mktemp -d /tmp/labrack.XXXXXXXXXX)
+  # shellcheck disable=SC2064  # the name is known now, and main's variables are gone when this runs
+  trap "rm -rf '$work'" EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  chmod 700 "$work"
+
+  if [ -n "$archive" ]; then
+    cp "$archive" "$work/archive"
+  elif [ -n "$ref" ]; then
+    download "$GITHUB/archive/$ref.tar.gz" "$work/archive"
+  else
+    if [ -n "$channel" ] || [ -z "$LABRACK_RELEASE" ]; then
+      channel=${channel:-stable}
+      [[ $channel =~ ^(stable|rc)$ ]] || fail "--channel is stable or rc"
+      download "$SITE/channels/$channel.json" "$work/channel"
+      tag=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["tag"] or "")' "$work/channel") \
+        || fail "$SITE/channels/$channel.json is not a channel"
+      [ -n "$tag" ] || fail "channel $channel has no release yet"
+    else
+      tag=$LABRACK_RELEASE
+    fi
+    [[ $tag =~ ^v[0-9A-Za-z.-]+$ ]] || fail "$tag is not a release"
+    name=labrack-$tag.tar.gz
+    download "$GITHUB/releases/download/$tag/$name" "$work/$name"
+    download "$GITHUB/releases/download/$tag/SHA256SUMS" "$work/SHA256SUMS"
+    found=$(listed "$work/SHA256SUMS" "$name")
+    [ -z "$sha256" ] || [ "$sha256" = "$found" ] || fail "release $tag is $found, not the --sha256 that was given"
+    sha256=$found
+    # GitHub's own record of the release, where gh can ask for it.
+    if [ -z "${LABRACK_GITHUB:-}" ] && command -v gh >/dev/null && gh auth status >/dev/null 2>&1 \
+        && gh release verify-asset --help >/dev/null 2>&1; then
+      gh release verify-asset "$tag" "$work/$name" --repo kevinorr-dev/labrack >&2 \
+        || fail "GitHub does not confirm that $name belongs to release $tag"
+    fi
+    mv "$work/$name" "$work/archive"
+  fi
+
+  found=$(digest_of "$work/archive")
+  [ "$found" = "$sha256" ] || fail "the archive's SHA-256 is $found, expected $sha256; nothing was changed"
+  mkdir "$work/tree"
+  tar -xzf "$work/archive" -C "$work/tree" --no-same-owner
+  # GitHub's archive of a commit has one directory around everything.
+  for tree in "$work/tree" "$work/tree"/*; do
+    if [ -f "$tree/node/__main__.py" ]; then
+      # It takes over the directory, and removes it when it ends.
+      exec python3 -I -B "$tree/node" --work "$work" "$@"
+    fi
+  done
+  fail "the archive holds no node/"
+}
+
+main "$@"

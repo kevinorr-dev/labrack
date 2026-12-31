@@ -64,7 +64,7 @@ def forbid_outside():
 
 def run_here(files, pattern, guarded):
     """Run these files' tests in this process. Returns whether they passed."""
-    sys.path[:0] = [str(GATE), str(GATE.parent / "ansible/plugins/module_utils")]
+    sys.path[:0] = [str(GATE), str(GATE.parent), str(GATE.parent / "ansible/plugins/module_utils")]
     attempts = forbid_outside() if guarded else []
     loader, suite = unittest.TestLoader(), unittest.TestSuite()
     if pattern:

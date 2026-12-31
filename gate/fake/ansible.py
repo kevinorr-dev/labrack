@@ -44,6 +44,7 @@ class Ansible:
     def _install(self, step, given):
         if step == "resolve":
             return self._resolve(given)
+        self.docker.works = True
         if step == "deploy":
             self._pull(given)
             self._deploy(given, "unless-stopped")

@@ -1,8 +1,13 @@
 # Labrack
 
 Self-hosted apps on Proxmox: `labrack` creates a guest, and the guest installs, updates, backs up and restores its
-own app. The guest's half works: `rack`, with one app, [Mailpit](ansible/roles/email-testing/mailpit/). `labrack`, which
-creates the guest, is not written yet, and there is no release to install.
+own app. Both halves work, on Proxmox 9 and with one app, [Mailpit](ansible/roles/email-testing/mailpit/). There is no
+release to install yet. Until there is, build an archive of a checkout and use that:
+
+```bash
+release/archive.py v0.1.0-dev.1 /tmp/labrack-dev
+bin/labrack up mailpit --archive /tmp/labrack-dev/labrack-v0.1.0-dev.1.tar.gz --pve-host <pve-node>
+```
 
 ## How this repository is worked
 
@@ -43,6 +48,9 @@ restores them, so a change is proved on real hosts before it merges. The cluster
 | Path | What it holds |
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | How to work in this repository |
+| [`bin/labrack`](bin/labrack) | The command on a Proxmox node or a workstation: gets a release, checks it and starts `node/` |
+| [`node/`](node/README.md) | What `labrack` does: guests, their Notes, and `rack` inside them |
+| [`release/archive.py`](release/archive.py) | Builds the archive, the script and the `SHA256SUMS` of a release |
 | [`bin/rack`](bin/rack) | The command inside a guest: `rack --help` lists what it does |
 | [`bin/rack-engine`](bin/rack-engine) | What `rack` starts: the engine of one release |
 | [`ansible/`](ansible/) | How the engine works, its playbooks, and how to add an app |

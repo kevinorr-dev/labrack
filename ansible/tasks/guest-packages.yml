@@ -1,4 +1,21 @@
-# Docker, Compose and zstd from Debian, unless the guest has them.
+# Docker, Compose and zstd from Debian, unless the guest has them. A reboot can cut their installation off anywhere, and
+# then a program may be there that doesn't work, or only its daemon is missing. dpkg knows that.
+- name: Look for packages whose installation was cut off
+  ansible.builtin.command: dpkg --audit
+  register: labrack_unfinished
+  changed_when: false
+
+- name: Finish their installation
+  ansible.builtin.command: dpkg --configure -a
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  when: labrack_unfinished.stdout | length > 0
+
+- name: Look for packages that have to be installed again
+  ansible.builtin.command: dpkg --audit
+  register: labrack_unfinished
+  changed_when: false
+
 - name: Look for Docker Compose and zstd
   ansible.builtin.command: "{{ item }}"
   loop:
@@ -13,7 +30,9 @@
     name: [ca-certificates, docker.io, docker-cli, docker-compose, zstd]
     install_recommends: false
     update_cache: true
-  when: labrack_programs.results | rejectattr('rc', 'equalto', 0) | list | length > 0
+  when: >-
+    labrack_unfinished.stdout | length > 0
+    or labrack_programs.results | rejectattr('rc', 'equalto', 0) | list | length > 0
 
 - name: Wait for Docker
   ansible.builtin.command: docker info
