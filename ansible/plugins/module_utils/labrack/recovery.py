@@ -80,11 +80,10 @@ def recover(inst, interrupted=False):
 def discard(inst):
     """Remove unfinished output and start again what the operation stopped."""
     operation = inst.operation
-    published = operation.get("published")
     try:
-        if published and place.identity(published["path"]) == published["identity"]:
-            Path(published["path"]).unlink(missing_ok=True)
-        if operation.get("part"):
+        if operation.get("published"):
+            backups.retract_bundle(inst)
+        elif operation.get("part"):
             Path(operation["part"]).unlink(missing_ok=True)
         shutil.rmtree(engines.staging(operation["id"]), ignore_errors=True)
     finally:  # the app doesn't wait for a file that can't be removed

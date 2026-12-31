@@ -60,8 +60,12 @@ A restore goes through the same stages except `committed`: its last deploy, with
 part of `verifying`, so until the restore has ended a failure puts everything back.
 
 A host directory outside the instance can have other writers. A restore puts files only into an empty one, replaces
-nothing there, and records in `.old-<id>/` what it put. Undoing it takes back exactly that: files that something else
-added or changed stay, and `rack` names the directory.
+nothing there, and records in `.old-<id>/` what it put. Files that something else added or changed stay.
+
+When undoing a restore or discarding a published backup, `rack` moves each candidate to private storage on the
+same filesystem and checks its identity there before deleting it. Recovery resumes interrupted moves. If another
+writer replaced the entry, `rack` puts the replacement back. If a newer entry has taken the name too, `rack`
+keeps both and prints the private path of the displaced entry (`.labrack-withdraw*`).
 
 When putting it back fails too, the state is `recovery_failed` and the app stays stopped. `rack recover` tries again,
 and `rack restore <bundle>` starts from any bundle. `rack install`, `rack restore` and `rack remove` replace a failed

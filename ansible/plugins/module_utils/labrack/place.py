@@ -5,10 +5,11 @@ import errno
 import json
 import os
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
-from . import Failure, state
+from . import Failure, say, state
 
 NAMES = ("data", "settings.yml", "secrets.yml")
 
@@ -49,6 +50,14 @@ def identity(path):
     return [status.st_ino, status.st_mtime_ns]
 
 
+def _rename_new(source, target):
+    """Move in one step without replacing even an empty directory (renameat2, RENAME_NOREPLACE)."""
+    libc, here, no_replace = ctypes.CDLL(None, use_errno=True), -100, 1
+    if libc.renameat2(here, os.fsencode(source), here, os.fsencode(target), no_replace):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(target))
+
+
 def publish(source, target):
     """Give a file or directory a new name, or raise FileExistsError when something has it, however late it came."""
     try:
@@ -56,16 +65,15 @@ def publish(source, target):
     except FileExistsError:
         raise
     except OSError:  # a directory, or a filesystem without hard links, such as a network share
-        libc, here, no_replace = ctypes.CDLL(None, use_errno=True), -100, 1
-        if libc.renameat2(here, os.fsencode(source), here, os.fsencode(target), no_replace):
-            code = ctypes.get_errno()
-            if code == errno.EINVAL and os.path.isdir(source) and not os.path.islink(source):
-                # NFS has no such flag. Its plain rename puts a directory in the place of nothing but an empty one.
-                if not os.path.lexists(target):
-                    os.rename(source, target)
-                    return
-                code = errno.EEXIST
-            raise OSError(code, os.strerror(code), str(target)) from None
+        try:
+            _rename_new(source, target)
+        except OSError as error:
+            if error.errno != errno.EINVAL or not os.path.isdir(source) or os.path.islink(source):
+                raise
+            # NFS has no such flag. Its plain rename puts a directory in the place of nothing but an empty one.
+            if os.path.lexists(target):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target)) from None
+            os.rename(source, target)
     else:
         os.unlink(source)
 
@@ -112,7 +120,7 @@ def undo(instance, old):
 def _identify(path):
     """An entry's identity. A directory's is its inode alone, as its time changes with what is put in it."""
     found = identity(path)
-    return found[:1] if os.path.isdir(path) and not os.path.islink(path) else found
+    return found[:1] if found and os.path.isdir(path) and not os.path.islink(path) else found
 
 
 def _work(target, old):
@@ -162,28 +170,74 @@ def withdraw(target, old, name):
     Whatever was put there or changed by something else stays, in the directories it is in. Returns whether any did.
     """
     target, work = Path(target), _work(target, old)
+    if target.is_symlink() or not target.is_dir():
+        return False
     if os.path.lexists(work):
         remove(work)
     try:
         record = json.loads((Path(old) / f"mount-{name}.json").read_bytes())
     except FileNotFoundError:
         return False  # fill() didn't get as far as putting anything there
-    if not target.is_dir():
-        return False
-    _take_back(target, "", record)
+    _take_back(target, "", record, f".labrack-withdraw{Path(old).name}")
     return any(target.iterdir())
 
 
-def _take_back(directory, prefix, record):
-    for child in sorted(Path(directory).iterdir()):
-        name = prefix + child.name
-        if name not in record or record[name] != _identify(child):
-            continue
-        if not child.is_dir() or child.is_symlink():
-            child.unlink()
-            continue
-        if os.geteuid() != 0:
-            child.chmod(0o700)
-        _take_back(child, f"{name}/", record)
-        with contextlib.suppress(OSError):  # something else's file is in it
-            child.rmdir()
+def _take_back(directory, prefix, record, private):
+    with holding(directory / private) as saved:
+        names = {child.name for child in directory.iterdir()}
+        if saved.exists():  # interrupted after moving an entry out of the way
+            names.update(child.name for child in saved.iterdir())
+        for name in sorted(names):
+            child, key = directory / name, prefix + name
+            expected = record.get(key)
+            if not expected:
+                continue
+            if len(expected) == 1 and _identify(child) == expected:
+                if os.geteuid() != 0:
+                    child.chmod(0o700)
+                _take_back(child, f"{key}/", record, private)
+                if any(child.iterdir()):  # contains someone else's files
+                    continue
+            retract(child, expected, saved / name)
+
+
+@contextlib.contextmanager
+def holding(directory):
+    """A private directory on the same filesystem. Never sweep it: an interrupted move can leave other files here."""
+    if os.path.lexists(directory):
+        status = directory.lstat()
+        if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.geteuid() or status.st_mode & 0o077:
+            raise Failure(f"{directory} is not a private directory")
+    yield directory
+    try:
+        directory.rmdir()
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+            raise
+
+
+def retract(path, expected, saved):
+    """Check the entry that was actually moved. Its private name is stable across retries of the operation."""
+    if not os.path.lexists(saved):
+        if not expected or _identify(path) != expected:
+            return
+        if not saved.parent.exists():
+            saved.parent.mkdir(0o700)
+        try:
+            path.rename(saved)
+        except FileNotFoundError:
+            return
+    if expected and _identify(saved) == expected:
+        if len(expected) != 1:
+            saved.unlink()
+            return
+        try:
+            saved.rmdir()
+            return
+        except OSError as error:
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+    try:
+        _rename_new(saved, path)
+    except FileExistsError:
+        say(f"warning: {path} was taken again; the displaced entry is preserved at {saved}")

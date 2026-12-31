@@ -136,6 +136,39 @@ class HostDirectory(unittest.TestCase):
         self.assertEqual((self.target / "other").read_text(), "other, and more")
         self.assertEqual((self.source / "note").read_text(), "note")
 
+    def test_replaced_between_identification_and_removal(self):
+        identify, rename = place._identify, os.rename
+
+        def replace(path):
+            result = identify(path)
+            if path == victim and replacement.exists():
+                replacement.replace(path)
+            return result
+
+        def interrupt(source, destination, **options):
+            rename(source, destination, **options)
+            if Path(source) == victim:
+                raise Killed
+
+        for cut, crowded in ((False, False), (True, False), (True, True)):
+            with self.subTest(cut=cut, crowded=crowded):
+                place.fill(*self.fresh())
+                victim, replacement = self.target / "sub/one", self.root / "replacement"
+                replacement.write_text("theirs")
+                with patch(place, "_identify", replace):
+                    if cut:
+                        with patch(os, "rename", interrupt), self.assertRaises(Killed):
+                            self.withdraw()
+                        if crowded:
+                            victim.write_text("newer")
+                    else:
+                        self.assertTrue(self.withdraw())
+                for _ in range(2):
+                    self.assertTrue(self.withdraw())
+                    self.assertEqual(victim.read_text(), "newer" if crowded else "theirs")
+                    remaining = [p.read_text() for p in self.target.rglob("*") if p.is_file()]
+                    self.assertCountEqual(remaining, ["newer", "theirs"] if crowded else ["theirs"])
+
     def test_cut_off_at_every_step(self):
         """The part that is there goes, and with it nothing that something else puts there before it is undone."""
         steps = [(files, "copy"), (state, "write"), (place, "publish"), (os, "unlink"), (shutil, "copystat")]

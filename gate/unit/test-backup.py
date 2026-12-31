@@ -215,6 +215,44 @@ class Backup(guest.GuestCase):
                         output.unlink()
         self.settled("v1.0.0")
 
+    def test_replacement_while_abandoning_a_published_bundle(self):
+        self.ready()
+        output, replacement = self.root / "archive", self.root / "replacement"
+        identity, rename, moved = place.identity, os.rename, []
+
+        def replace(path):
+            result = identity(path)
+            if Path(path) == output and replacement.exists():
+                replacement.replace(output)
+            return result
+
+        def interrupt(source, destination, **options):
+            rename(source, destination, **options)
+            if Path(source) == output:
+                moved.append(Path(destination))
+                raise Killed
+
+        for cut in (False, True):
+            with self.subTest(cut=cut):
+                with patch.object(Instance, "finish", side_effect=Killed):
+                    self.killed("backup", "--output", output)
+                replacement.write_text("theirs")
+                with patch.object(place, "identity", replace):
+                    if cut:
+                        with patch.object(os, "rename", interrupt):
+                            self.killed("recover")
+                        output.write_text("newer")
+                    else:
+                        self.command("recover")
+                report = self.ok(self.guest.rack("recover"))
+                self.assertEqual(output.read_text(), "newer" if cut else "theirs")
+                if cut:
+                    [saved] = moved
+                    self.assertEqual(saved.read_text(), "theirs")
+                    self.assertIn(str(saved), report)
+                output.unlink()
+                self.settled("v1.0.0")
+
     def test_killed_while_the_bundle_gets_its_name(self):
         """Between the two names, and right after: it is our own file, and goes."""
         self.ready()
@@ -468,9 +506,11 @@ class Backup(guest.GuestCase):
                     self.assertIsNone(self.guest.app())
                     before = self.guest.state()
                     with self.full_disk((lambda: True) if sustained else output.exists), \
+                            patch.object(Path, "mkdir", side_effect=OSError(errno.ENOSPC, "no room for a directory")), \
                             patch.object(containers, "start", serialized):
                         if sustained:
-                            self.fails(self.guest.rack("recover"), "no space left", "rack recover")
+                            with self.assertRaisesRegex(Failure, "no space left.*rack recover"):
+                                self.command("recover")
                             self.assertEqual(self.guest.state(), before)
                         else:
                             self.command("recover")

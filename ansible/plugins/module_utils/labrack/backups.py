@@ -64,6 +64,22 @@ def publish_bundle(inst, final):
     state.sync_dir(Path(final).parent)
 
 
+def retract_bundle(inst):
+    """Publication can leave either name or both. Only take back the file we recorded before publishing."""
+    operation = inst.operation
+    published = operation["published"]
+    final, part = Path(published["path"]), Path(operation["part"])
+    private = f".labrack-withdraw-{operation['id']}"
+    if final.parent == inst.backups and inst.backups.stat().st_dev == inst.dir.stat().st_dev:
+        # Use the existing private instance directory. There may be no space to create another one.
+        place.retract(final, published["identity"], inst.dir / private)
+        place.retract(part, published["identity"], inst.dir / f"{private}-part")
+    else:
+        with place.holding(final.parent / private) as saved:
+            place.retract(final, published["identity"], saved / "bundle")
+            place.retract(part, published["identity"], saved / "part")
+
+
 def automatic_backup(inst, kind):
     """Stop the app and back it up before something that may have to be undone."""
     defaults_written(inst)
