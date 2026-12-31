@@ -10,7 +10,7 @@ import unittest.mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ansible/plugins/module_utils"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ansible/plugins/module_utils"))
 from labrack import Failure, place  # noqa: E402
 
 patch = unittest.mock.patch.object

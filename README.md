@@ -47,7 +47,7 @@ restores them, so a change is proved on real hosts before it merges. The cluster
 | [`bin/rack-engine`](bin/rack-engine) | What `rack` starts: the engine of one release |
 | [`ansible/`](ansible/) | How the engine works, its playbooks, and how to add an app |
 | [`ansible/roles/`](ansible/roles/) | The apps: `<category>/<role>/apps/<app>.yml` |
-| [`gate/`](gate/) | Tests that run on every pull request: `bash gate/test.sh` |
+| [`gate/`](gate/README.md) | Tests that run on every pull request, by tier, and the proofs kept from earlier work |
 | [`gate/affected.py`](gate/affected.py) | Which apps the changes between two commits affect |
 | [`.sinew/redact`](.sinew/redact) | Replaces private lab values in text before it is published |
 | [`.githooks/pre-push`](.githooks/pre-push) | Refuses a push whose commits hold a private lab value |

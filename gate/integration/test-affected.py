@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent / "affected.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "affected.py"
 MAIL, WEB = "ansible/roles/email-testing/mailpit", "ansible/roles/web/sites"
 FILES = [f"{MAIL}/apps/mailpit.yml", f"{MAIL}/tasks/main.yml", f"{WEB}/apps/blog.yml", f"{WEB}/apps/wiki.yml",
          f"{WEB}/templates/docker-compose.yml.j2", "bin/rack", "node/create", "ansible/ansible.cfg",

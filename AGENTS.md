@@ -16,10 +16,28 @@ the requirements, and this repository holds the rules and how things work now.
 - Labrack changes only what it owns: Proxmox guests with the exact tag `_+labrack`. Live work also stays
   within its issue's `May change`.
 
+## How the code is built
+
+- **Python decides.** Anything with a condition worth testing is Python: choosing a version or a VMID, checking
+  ownership, the stages of an update, what to undo. Bash only starts programs, and Ansible only applies the state that
+  it is given.
+- **What is outside sits behind an interface.** Ansible, Docker, Proxmox and SSH, and downloads each have one small
+  Python class that does the calls and nothing else. Code that decides receives it as an argument, so a test can pass a fake.
+- **Entry points stay thin.** A file in `bin/` reads its arguments and calls modules that can be imported.
+- **One purpose per file**, named for it. Split a file that has gained a second one.
+
+## What finished means
+
+- Each requirement of the issue has a test that fails without it, in the cheapest tier that can show it. What only the
+  lab can show is left to the `Lab` issue, and the report says so.
+- A failure partway leaves the earlier state or a clear way back, and the test shows which.
+- `bash gate/test.sh` passes, and takes about as long as before.
+- The docs nearest the change say what is true now, and nothing unused is left behind.
+
 ## The live lab
 
 A Proxmox cluster is there for `Lab` issues to prove their work on while they build it. Create guests, break them and
-rebuild them; a mock doesn't stand in for a check the lab can run.
+rebuild them. The gate's fakes test what our code decides; the issue's own checks run on the real lab, never on a fake.
 
 - `$LABRACK_LAB_DIR/lab.yml` has the nodes, the networks, how to connect and what to do when a node doesn't answer.
 - Other work shares the cluster. Leave every guest without the `_+labrack` tag alone, and other issues' guests too.
@@ -35,14 +53,11 @@ rebuild them; a mock doesn't stand in for a check the lab can run.
 
 ## Checks
 
-`bash gate/test.sh` runs every suite, and CI runs the same. It needs Python 3.13 or newer with its `venv` module, Git
-and `zstd`; no Docker, Ansible or root. Tests use made-up values only.
-
-- The first run downloads the engine's pinned Ansible to `~/.cache/labrack-gate` (`LABRACK_GATE_CACHE` names another
-  place). After that a run needs no network until a pin in `ansible/` changes.
-- One suite is `python3 gate/test-update.py`, and one test of it `python3 gate/test-update.py Update.test_prompt`.
-- [`gate/harness.py`](gate/harness.py) gives a test a whole guest in a temporary directory, with the real `rack` and
-  Ansible. `gate/fake/` stands in for Docker and Mailpit, so real containers are for a `Lab` issue to prove.
+`bash gate/test.sh` runs the gate, and CI runs the same. It needs Python 3.13 or newer with its `venv` module, Git and
+`zstd`; no Docker, Ansible, root or lab. The first run downloads the engine's pinned Ansible to `~/.cache/labrack-gate`,
+and later ones need no network until a pin in `ansible/` changes. Tests use made-up values only. Read
+[`gate/README.md`](gate/README.md) before writing a test: it says which tier a test goes in, how fakes work and how to
+run one file. Evidence for one issue that later work doesn't need is a [proof](gate/proofs/README.md).
 
 A new clone outside Sinew needs the hook and the pattern file set once:
 

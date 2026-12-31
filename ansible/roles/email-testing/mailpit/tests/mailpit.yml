@@ -1,4 +1,4 @@
-# Cases for gate/test-catalog.py. It renders each and does the checks that every app shares; `expect` is what the
+# Cases for gate/integration/test-catalog.py. It renders each and does the checks that every app shares; `expect` is what the
 # Compose file has to hold besides.
 - name: defaults
   expect:
