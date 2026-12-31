@@ -58,7 +58,10 @@ def newest(tags, source):
 
 
 def github_release(repository):
-    """The newest stable release of owner/name: its GitHub metadata, and the ignored tags."""
+    """The newest stable release of owner/name: its tag, every listing of it, and the ignored tags.
+
+    A release is listed twice when the list moves while its pages are read.
+    """
     source = f"GitHub releases of {repository}"
     url = f"{GITHUB_API}/repos/{repository}/releases?per_page=100"
     found = {}
@@ -71,11 +74,12 @@ def github_release(repository):
                 raise Failure(f"{page}: a release lacks tag_name, draft or prerelease")
             if release["draft"]:
                 continue  # a draft has no tag of its own yet, and may name one that is already released
-            seen = found.setdefault(release["tag_name"], release)
-            if any(seen.get(key) != release.get(key) for key in ("id", "prerelease")):
+            listings = found.setdefault(release["tag_name"], [])
+            listings.append(release)
+            if any(listings[0].get(key) != release.get(key) for key in ("id", "prerelease")):
                 raise Failure(f"{source} has conflicting metadata: {release['tag_name']} is listed twice, differently")
-    tag, ignored = newest([tag for tag, release in found.items() if not release["prerelease"]], source)
-    return found[tag], ignored
+    tag, ignored = newest([tag for tag, listings in found.items() if not listings[0]["prerelease"]], source)
+    return tag, found[tag], ignored
 
 
 def _github_get(url):
@@ -278,8 +282,7 @@ def app(upstream, components, arch=None):
     upstream = {"source": "github", "repository": upstream} if isinstance(upstream, str) else upstream
     ignored = []
     if upstream["source"] == "github":
-        release, ignored = github_release(upstream["repository"])
-        version = release["tag_name"]
+        version, _, ignored = github_release(upstream["repository"])
     elif upstream["source"] == "oci":
         version, _ = newest(Registry(upstream["image"]).tags(), f"image {upstream['image']}")
     else:
@@ -299,27 +302,34 @@ def app(upstream, components, arch=None):
     return {"app_version": version, "artifacts": artifacts, "download_size": size, "ignored_tags": ignored}
 
 
+def _asset(source, listings, name):
+    """A release's asset, which has to be the same one wherever the release is listed."""
+    given = [[{key: asset.get(key) for key in ("id", "browser_download_url", "size", "digest")}
+              for asset in release["assets"] if asset["name"] == name] for release in listings]
+    found = [asset for assets in given for asset in assets]
+    if not found:
+        raise Failure(f"{source} has no {name}")
+    if not all(given) or any(asset != found[0] for asset in found):
+        raise Failure(f"{source} has conflicting metadata: {name} is not the same wherever it is listed")
+    return found[0]
+
+
 def engine(repository):
     """The newest production release of Labrack, with the digest its SHA256SUMS gives the archive."""
-    release, _ = github_release(repository)
-    tag = release["tag_name"]
+    tag, listings, _ = github_release(repository)
+    source, archive = f"release {tag} of {repository}", f"labrack-{tag}.tar.gz"
     try:
-        assets = {asset["name"]: asset for asset in release["assets"]}
-        archive = f"labrack-{tag}.tar.gz"
-        for name in (archive, "SHA256SUMS"):
-            if name not in assets:
-                raise Failure(f"release {tag} of {repository} has no {name}")
-        url = assets[archive]["browser_download_url"]
-        sums = _github_get(assets["SHA256SUMS"]["browser_download_url"])[0].decode()
-        size, stated = _bytes(assets[archive]["size"]), assets[archive].get("digest")
-    except (KeyError, TypeError, ValueError) as error:
-        raise Failure(f"release {tag} of {repository} is malformed: {error!r}") from None
-    listed = {digest for digest, name in re.findall(r"^([0-9a-f]{64}) [ *](.+)$", sums, re.M) if name == archive}
-    if len(listed) != 1:
-        raise Failure(f"release {tag} of {repository}: SHA256SUMS has {len(listed)} digests for {archive}")
-    sha256 = listed.pop()
+        asset, listed = _asset(source, listings, archive), _asset(source, listings, "SHA256SUMS")
+        url, size, stated = asset["browser_download_url"], _bytes(asset["size"]), asset["digest"]
+        if not isinstance(url, str) or not isinstance(listed["browser_download_url"], str):
+            raise ValueError("an asset has no browser_download_url")
+        sums = _github_get(listed["browser_download_url"])[0].decode()
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise Failure(f"{source} is malformed: {error!r}") from None
+    digests = {digest for digest, name in re.findall(r"^([0-9a-f]{64}) [ *](.+)$", sums, re.M) if name == archive}
+    if len(digests) != 1:
+        raise Failure(f"{source}: SHA256SUMS has {len(digests)} digests for {archive}")
+    sha256 = digests.pop()
     if stated and stated != f"sha256:{sha256}":
-        raise Failure(f"release {tag} of {repository} has conflicting metadata: "
-                      f"SHA256SUMS says {sha256}, GitHub says {stated}")
+        raise Failure(f"{source} has conflicting metadata: SHA256SUMS says {sha256}, GitHub says {stated}")
     return {"release": tag, "url": url, "sha256": sha256, "size": size}
-

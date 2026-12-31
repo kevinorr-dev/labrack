@@ -244,6 +244,33 @@ class Resolve(harness.unittest.TestCase):
             with self.assertRaisesRegex(Failure, text):
                 resolve.engine("kevinorr-dev/labrack")
 
+    def test_listings_of_an_engine_that_disagree(self):
+        """The same release on two pages, or the same asset twice in it: in either order, only agreement will do."""
+        repository, release = "kevinorr-dev/labrack", self.upstream.engine("v0.2.0")
+        for number, asset in enumerate(release["assets"]):
+            asset["id"] = number
+        archive, sums = release["assets"]
+        digest = harness.hashlib.sha256(self.upstream.answers["/v0.2.0/labrack-v0.2.0.tar.gz"][2]).hexdigest()
+        archive["digest"] = f"sha256:{digest}"
+        self.upstream.releases(repository, [release], [release | {"assets": [
+            {**sums, "download_count": 5}, archive, {"name": "other"}]}])
+        self.assertEqual(resolve.engine(repository)["sha256"], digest)
+        self.upstream.releases(repository, [release | {"assets": [archive, archive, sums]}])
+        self.assertEqual(resolve.engine(repository)["sha256"], digest)
+        for asset, change in ((archive, {"digest": f"sha256:{'0' * 64}"}), (archive, {"digest": None}),
+                              (archive, {"size": 5}), (archive, {"id": 7}),
+                              (archive, {"browser_download_url": f"{self.upstream.url}/other"}),
+                              (sums, {"browser_download_url": f"{self.upstream.url}/other"}), (sums, None)):
+            other = [] if change is None else [asset | change]
+            rest = [item for item in release["assets"] if item is not asset]
+            pages = [[release], [release | {"assets": rest + other}]]
+            within = [[release | {"assets": rest + pair}] for pair in ([asset, *other], [*other, asset]) if change]
+            for listed in (pages, pages[::-1], *([page] for page in within)):
+                with self.subTest(asset["name"], change=change, listed=listed):
+                    self.upstream.releases(repository, *listed)
+                    with self.assertRaisesRegex(Failure, "v0.2.0 of .* has conflicting metadata: .*" + asset["name"]):
+                        resolve.engine(repository)
+
 
 if __name__ == "__main__":
     harness.main()
