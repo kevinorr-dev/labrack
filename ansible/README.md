@@ -47,10 +47,14 @@ between.) The next command finds one whose process is gone, and brings the insta
 | Update stage | What happens | When it fails or is cut off |
 | --- | --- | --- |
 | `preflight` | Look up the releases, check the settings, secrets and disk, download the engine and images | Dropped; nothing had changed |
-| `backing_up` | Stop the app, write and verify `backups/pre-update-<time>.tar.zst` | The part file is deleted, and the app started again |
+| `backing_up` | Stop the app, write and verify `backups/pre-update-<time>.tar.zst` | The partial or published backup is discarded and the app started again |
 | `applying` | Create the target's containers with restart policy `no` | Backup, version and engine are put back |
 | `verifying` | Start them and check the app's health | The same |
 | `committed` | Set the normal restart policy, record the new version | Finished, not undone |
+
+If a full disk prevents claiming an interrupted `backing_up` operation, recovery holds the same directory lock
+while it removes the unfinished output and restarts the recorded containers. If it still cannot clear the operation,
+free space and run `rack recover` again. From `applying` on, the verified backup stays available for rollback.
 
 A restore goes through the same stages except `committed`: its last deploy, with the normal restart policy, is still
 part of `verifying`, so until the restore has ended a failure puts everything back.

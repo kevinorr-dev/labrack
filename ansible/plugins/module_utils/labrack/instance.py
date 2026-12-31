@@ -3,7 +3,6 @@ import contextlib
 import re
 import secrets
 from datetime import datetime, timezone
-from pathlib import Path
 
 from . import Failure, HandOver, engines, interrupts, manifest as manifests, paths, place, say, state
 
@@ -126,19 +125,7 @@ class Instance:
         """
         if self.operation.get("owner") == state.owner():
             return
-        claimed = {**self.state, "pending_operation": {**self.operation, "owner": state.owner()}}
-        with state.locked(paths.APPS):
-            self.check_unchanged()
-            try:
-                self.write(claimed)
-            except OSError:
-                # The unfinished bundle may be what fills the disk. Nothing needs it any more, and until the lock is
-                # free nobody else can claim the operation.
-                if not self.operation.get("part"):
-                    raise
-                state.kill_orphans(self.operation["id"])
-                Path(self.operation["part"]).unlink(missing_ok=True)
-                self.write(claimed)
+        self.mark(owner=state.owner())
 
     def mark(self, status=None, **fields):
         """Change what the operation says about itself."""

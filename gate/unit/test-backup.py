@@ -1,6 +1,7 @@
 """`rack backup` and `rack remove`: what a bundle holds, what a failure leaves, and what a removal keeps."""
 import contextlib
 import errno
+import fcntl
 import hashlib
 import io
 import json
@@ -434,21 +435,63 @@ class Backup(guest.GuestCase):
                     self.settled("v1.0.0")
 
     def test_a_full_disk_after_an_interruption(self):
-        """Another rack claims the operation before it undoes it, and frees the space that this needs."""
+        """A failed claim still serializes cleanup and restart, even if cleanup cannot free enough space."""
         self.ready()
-        self.guest.zstd.act = kill
-        self.killed("backup", "--stop")
-        before = self.guest.state()
-        [part] = self.parts(self.guest.dir() / "backups/any")
-        with self.full_disk(lambda: True), patch.object(
-                containers, "start") as start, self.assertRaisesRegex(OSError, "no space left"):
+        self.guest.publish("v2.0.0", "v1.0.0")
+        start, automatic = containers.start, backups.automatic_backup
+
+        def serialized(docker, names):
+            fd = os.open(self.guest.dir().parent.parent, os.O_DIRECTORY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+            start(docker, names)
+
+        def published(inst, kind):
+            automatic(inst, kind)
+            raise Killed
+
+        for complete in (False, True):
+            for sustained in (False, True):
+                with self.subTest(complete=complete, sustained=sustained):
+                    if complete:
+                        with patch.object(backups, "automatic_backup", published):
+                            self.killed("update", "--app-only")
+                        output = Path(self.guest.operation()["backup"]["path"])
+                    else:
+                        self.guest.zstd.act = kill
+                        self.killed("backup", "--stop")
+                        output = Path(self.guest.operation()["part"])
+                    self.assertTrue(output.exists())
+                    self.assertIsNone(self.guest.app())
+                    before = self.guest.state()
+                    with self.full_disk((lambda: True) if sustained else output.exists), \
+                            patch.object(containers, "start", serialized):
+                        if sustained:
+                            self.fails(self.guest.rack("recover"), "no space left", "rack recover")
+                            self.assertEqual(self.guest.state(), before)
+                        else:
+                            self.command("recover")
+                    self.assertFalse(output.exists())
+                    self.serves("v1.0.0", "before")
+                    if sustained:
+                        self.command("recover")
+                    self.settled("v1.0.0")
+
+    def test_a_full_disk_after_applying_begins(self):
+        self.ready()
+        self.guest.publish("v2.0.0", "v1.0.0")
+        self.faults("--no-start", kill)
+        self.killed("update", "--app-only")
+        operation = self.guest.operation()
+        self.assertEqual(operation["stage"], "applying")
+        backup = Path(operation["backup"]["path"])
+        with self.full_disk(lambda: True), self.assertRaisesRegex(OSError, "no space left"):
             self.command("recover")
-        start.assert_not_called()  # without the claim, another rack may be doing the same
-        self.assertEqual((self.guest.state(), part.exists()), (before, False))
-        part.write_text("half")
-        with self.full_disk(part.exists):
-            self.command("recover")
-        self.assertFalse(part.exists())
+        self.assertEqual(self.subjects(backup), ["before"])
+        self.command("recover")
         self.serves("v1.0.0", "before")
         self.settled("v1.0.0")
 

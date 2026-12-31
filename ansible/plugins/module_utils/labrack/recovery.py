@@ -3,7 +3,7 @@ import contextlib
 import shutil
 from pathlib import Path
 
-from . import Failure, backups, containers, deployment, engines, instance, interrupts, place, say, state
+from . import Failure, backups, containers, deployment, engines, instance, interrupts, paths, place, say, state
 
 
 class RecoveryFailed(Failure):
@@ -34,10 +34,17 @@ def recover(inst, interrupted=False):
     Returns what was done. Every step can be repeated, so recovery can itself be interrupted.
     """
     with interrupts.uninterrupted(), inst.recovery():
-        inst.take_over()
         operation = inst.operation
-        state.kill_orphans(operation["id"])
         kind, stage = operation["kind"], operation["stage"]
+        claimed = True
+        try:
+            inst.take_over()
+        except OSError:
+            if stage != "backing_up":
+                raise
+            claimed = False
+        if claimed:
+            state.kill_orphans(operation["id"])
         try:
             if kind == "remove":
                 return finish_remove(inst)
@@ -46,7 +53,7 @@ def recover(inst, interrupted=False):
             if stage == "committed":
                 return deployment.commit(inst)
             if kind == "backup" or stage in ("preflight", "backing_up"):
-                return abandon(inst)
+                return abandon(inst, claimed)
             return roll_back(inst)
         except Exception as error:
             operation = inst.operation
@@ -70,8 +77,8 @@ def recover(inst, interrupted=False):
             raise RecoveryFailed(f"{inst.label}: recovery_failed: {error}; {stopped}{kept}") from error
 
 
-def abandon(inst):
-    """Drop an operation that has not changed the app yet, and start again what it stopped."""
+def discard(inst):
+    """Remove unfinished output and start again what the operation stopped."""
     operation = inst.operation
     published = operation.get("published")
     try:
@@ -82,6 +89,20 @@ def abandon(inst):
         shutil.rmtree(engines.staging(operation["id"]), ignore_errors=True)
     finally:  # the app doesn't wait for a file that can't be removed
         containers.start(inst.outside.docker, operation.get("stopped") or [])
+
+
+def abandon(inst, claimed):
+    """Drop an operation that has not changed the app yet."""
+    operation = inst.operation
+    if claimed:
+        discard(inst)
+    else:
+        # No space for a claim. Check again under the same lock every claimant takes, and keep it through
+        # the restart. delete() and give_up() do their own comparison before changing state.
+        with state.locked(paths.APPS):
+            inst.check_unchanged()
+            state.kill_orphans(operation["id"])
+            discard(inst)
     if operation["created_instance"]:
         inst.delete()
         return f"{operation['kind']} abandoned, nothing was changed"
