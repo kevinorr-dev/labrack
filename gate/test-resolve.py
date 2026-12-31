@@ -108,6 +108,51 @@ class Resolve(harness.unittest.TestCase):
         self.assertEqual(self.app(arch="arm64")["download_size"], 3)
         self.refuses("no linux/amd64 image", "linux/arm64")
 
+    def test_an_index_that_does_not_fit_its_images(self):
+        self.upstream.releases("axllent/mailpit", ["v1.0.0"])
+        image, conflict = "docker.io/axllent/mailpit:v1.0.0", "has conflicting metadata"
+        for arch, platforms, texts in (
+                ("amd64", [("linux/amd64", "linux/arm64")],
+                 (conflict, "its index says linux/amd64, and that image's config says linux/arm64")),
+                ("amd64", [("linux/amd64", "windows/amd64")], (conflict, "config says windows/amd64")),
+                ("arm", [("linux/arm/v7", "linux/arm/v6")], (conflict, "says linux/arm, and", "says linux/arm/v6")),
+                ("amd64", [("linux/amd64", "linux/amd64/v3")], (conflict, "config says linux/amd64/v3")),
+                ("amd64", ["linux/amd64", "linux/arm64", "linux/amd64"], (conflict, "two images for linux/amd64")),
+                ("arm64", ["linux/arm64", "linux/arm64/v8"], (conflict, "two images for linux/arm64")),
+                ("amd64", ["linux/amd64/v3", "linux/arm/v7"], ("no linux/amd64 image", "linux/amd64/v3, linux/arm)")),
+                ("arm", ["linux/arm/v8", "unknown/unknown"], ("no linux/arm image", "it has linux/arm/v8)"))):
+            with self.subTest(platforms=platforms):
+                self.upstream.image("v1.0.0", platforms=platforms)
+                self.refuses(image, *texts, arch=arch)
+
+    def test_the_variant_that_suits_the_architecture(self):
+        self.upstream.releases("axllent/mailpit", ["v1.0.0"])
+        for arch, platforms, expected in (
+                ("arm", ["linux/arm/v5", "linux/arm/v7", "linux/arm64", "linux/arm/v6"], 1),
+                ("arm", ["linux/arm/v5", "linux/arm/v6"], 1), ("arm64", [("linux/arm64/v8", "linux/arm64")], 0),
+                ("arm", [("linux/arm/v6", "linux/arm")], 0), ("amd64", ["linux/amd64/v2", "linux/amd64"], 1),
+                ("amd64", ["windows/amd64", "windows/amd64", "unknown/unknown", "unknown/unknown", "linux/amd64"], 4)):
+            with self.subTest(platforms=platforms):
+                self.upstream.image("v1.0.0", platforms=platforms)
+                index = harness.json.loads(self.upstream.answers["/v2/axllent/mailpit/manifests/v1.0.0"][2])
+                self.upstream.requests.clear()
+                self.app(arch=arch)
+                read = [path.rpartition("/")[2] for path in self.upstream.requests if "/manifests/sha256:" in path]
+                self.assertEqual(set(read), {index["manifests"][expected]["digest"]})
+                self.assertTrue([path for path in self.upstream.requests if "/blobs/sha256:" in path])
+
+    def test_an_image_that_lacks_a_part(self):
+        self.upstream.releases("axllent/mailpit", ["v1.0.0"])
+        self.upstream.image("v1.0.0")
+        for path in [path for path in self.upstream.answers if "sha256:" in path]:
+            answer = self.upstream.answers.pop(path)
+            if "/blobs/" in path and b"amd64" in answer[2]:
+                self.refuses(path, "404")
+            self.upstream.answers[path] = answer
+        self.upstream.put("/v2/axllent/mailpit/manifests/v1.0.0", {"manifests": [
+            {"digest": "latest", "platform": {"os": "linux", "architecture": "amd64"}}]})
+        self.refuses("malformed", "'latest' is not a SHA-256 digest")
+
     def test_registry_tags_as_the_source(self):
         self.upstream.put("/v2/axllent/mailpit/tags/list?n=1000", {"tags": ["latest", "1", "1.9", "1.10.1", "1.11"]},
                           Link='</v2/axllent/mailpit/tags/list?n=1000&last=x>; rel="next"')

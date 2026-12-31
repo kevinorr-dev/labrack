@@ -17,6 +17,8 @@ GITHUB_API = os.environ.get("LABRACK_GITHUB_API") or "https://api.github.com"
 DOCKER_HUB = os.environ.get("LABRACK_DOCKER_HUB") or "https://registry-1.docker.io"
 ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64", "armv7l": "arm", "i686": "386"}
 DEBIAN = {"arm": "armhf", "386": "i386"}  # Debian's names, where they are others
+# The variants of an architecture that every such guest runs, best first. No variant means the first.
+VARIANTS = {"amd64": ("v1",), "arm64": ("v8",), "arm": ("v7", "v6", "v5")}
 MANIFESTS = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
                        "application/vnd.docker.distribution.manifest.list.v2+json",
                        "application/vnd.docker.distribution.manifest.v2+json"))
@@ -156,23 +158,66 @@ class Registry:
         except fetch.NotFound:
             raise Failure(f"{self.image} has no tag {tag}") from None
         try:
+            image, stated = top, None
             if "manifests" in top:
-                platforms = {f"{m['platform']['os']}/{m['platform']['architecture']}": m["digest"]
-                             for m in reversed(top["manifests"]) if m.get("platform")}
-                if f"linux/{arch}" not in platforms:
-                    offered = ", ".join(sorted(p for p in platforms if "unknown" not in p)) or "none"
-                    raise Failure(f"{self.image}:{tag} has no linux/{arch} image (it has {offered})")
-                image, _ = self._read("manifests", platforms[f"linux/{arch}"])
-            else:
-                image = top
-                config, _ = self._read("blobs", image["config"]["digest"])
-                if (config.get("os"), config.get("architecture")) != ("linux", arch):
-                    raise Failure(f"{self.image}:{tag} has no linux/{arch} image "
-                                  f"(it has {config.get('os')}/{config.get('architecture')})")
+                stated, chosen = self._choose(tag, top["manifests"], arch)
+                image, _ = self._read("manifests", _sha256(chosen))
+            config, _ = self._read("blobs", _sha256(image["config"]["digest"]))
+            actual = _platform(config)
+            # A config may leave out the variant that the index gives.
+            if stated and actual != stated and (config.get("variant") or actual[:2] != stated[:2]):
+                raise Failure(f"{self.image}:{tag} has conflicting metadata: its index says {_named(stated)}, "
+                              f"and that image's config says {_named(actual)}")
+            if _rank(actual, arch) is None:
+                raise Failure(f"{self.image}:{tag} has no linux/{arch} image (it has {_named(actual)})")
             size = image["config"]["size"] + sum(layer["size"] for layer in image["layers"])
-        except (KeyError, TypeError) as error:
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise Failure(f"{self.image}:{tag}: the registry's manifest is malformed: {error!r}") from None
         return digest, size
+
+    def _choose(self, tag, manifests, arch):
+        """The platform and digest in an index that Docker runs on this architecture."""
+        found = {}
+        for item in manifests:
+            if not item.get("platform"):
+                continue
+            platform_ = _platform(item["platform"])
+            other = found.setdefault(platform_, item["digest"])
+            if other != item["digest"] and _rank(platform_, arch) is not None:
+                raise Failure(f"{self.image}:{tag} has conflicting metadata: its index has two images for "
+                              f"{_named(platform_)}: {other} and {item['digest']}")
+        usable = [platform_ for platform_ in found if _rank(platform_, arch) is not None]
+        if not usable:
+            offered = ", ".join(sorted(_named(platform_) for platform_ in found if "unknown" not in platform_))
+            raise Failure(f"{self.image}:{tag} has no linux/{arch} image (it has {offered or 'none'})")
+        best = min(usable, key=lambda platform_: _rank(platform_, arch))
+        return best, found[best]
+
+
+def _platform(value):
+    """(os, architecture, variant) of an index entry or an image config, with the variant that none stands for."""
+    system, arch, variant = value.get("os"), value.get("architecture"), value.get("variant") or ""
+    if variant.isdigit():
+        variant = f"v{variant}"
+    return system, arch, variant or VARIANTS.get(arch, ("",))[0]
+
+
+def _rank(platform_, arch):
+    """How well a platform suits a guest of this architecture, 0 being best, or None when it doesn't run there."""
+    system, offered, variant = platform_
+    variants = VARIANTS.get(arch, ("",))
+    return variants.index(variant) if (system, offered) == ("linux", arch) and variant in variants else None
+
+
+def _named(platform_):
+    system, arch, variant = platform_
+    return f"{system}/{arch}" + (f"/{variant}" if variant != VARIANTS.get(arch, ("",))[0] else "")
+
+
+def _sha256(digest):
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError(f"{digest!r} is not a SHA-256 digest")
+    return digest
 
 
 def debian_package(source, arch):
