@@ -161,9 +161,7 @@ class Update(harness.GuestCase):
         for name in ("pre-update-20190101T000000000000Z.tar.zst", "pre-restore-20190101T000000000000Z.tar.zst"):
             self.fails(self.guest.rack("backup", "--output", backups / name), "is a name for automatic backups")
             self.assertFalse((backups / name).exists())
-        self.ok(self.guest.rack("backup", "--output", self.guest.dir() / ".old-mine.tar.zst"))
         self.ok(self.guest.rack("update", "--app-only"))
-        self.assertTrue((self.guest.dir() / ".old-mine.tar.zst").exists())
         self.assertEqual([(backups / name).exists() for name in names], [True, True])
         self.assertEqual(len(self.guest.bundles("pre-update-*")), 3 + len(names))
 

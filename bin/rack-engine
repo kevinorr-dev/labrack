@@ -737,7 +737,8 @@ def backup(inst, args):
     final = Path(args.output).absolute() if args.output else inst.backups
     if final.is_dir() or not args.output:
         final = final / f"manual-{inst.app}-{inst.name}-{timestamp()}.tar.zst"
-    if AUTOMATIC.fullmatch(final.name) and final.parent.resolve() == inst.backups.resolve():
+    target, backups = final.parent.resolve(), inst.backups.resolve()
+    if AUTOMATIC.fullmatch(final.name) and target == backups:
         raise Failure(f"{final.name} is a name for automatic backups, which are deleted when newer ones exist; "
                       "use another")
     for path in (final, Path(f"{final}.part")):
@@ -748,6 +749,10 @@ def backup(inst, args):
     for tree in (inst.data, *(map(Path, external.values()) if args.include_mounts else ())):
         if tree.exists() and (tree.resolve() in final.resolve().parents or final.resolve() == tree.resolve()):
             raise Failure(f"{final} is inside the data being backed up")
+    for managed in (paths.OPT, paths.LOGS):
+        if target.is_relative_to(managed.resolve()) and not target.is_relative_to(backups):
+            raise Failure(f"{final} is in {managed}, which rack manages, and could be deleted there; "
+                          f"use {inst.backups} or a directory outside {managed}")
     check_space(inst, backup=size)
     if args.output and shutil.disk_usage(final.parent).free < size:
         raise Failure(f"{final.parent} has less than the {(size >> 20) + 1} MiB free that this can take")

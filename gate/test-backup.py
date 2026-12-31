@@ -152,6 +152,30 @@ class Backup(harness.GuestCase):
         self.assertEqual(output.read_text(), "someone else's")
         self.settled("v1.0.0")
 
+    def test_a_place_that_rack_cleans_up_is_refused(self):
+        """Anything of Labrack's but the instance's own backups/, where only the automatic names are taken."""
+        self.ready()
+        two = self.guest.dir("two")
+        (two / "backups").mkdir(parents=True)
+        (self.guest.root / "link").symlink_to(self.guest.dir())
+        before = self.guest.tree()
+        number = "0123456789abcdef"
+        for path in (self.guest.dir() / f".staging-{number}", self.guest.dir() / f".old-{number}",
+                     self.guest.dir() / ".state.json.1-1.tmp", self.guest.dir() / "mine.tar.zst",
+                     self.guest.root / f"link/.staging-{number}", self.guest.dir() / f"backups/../.old-{number}",
+                     two / f".old-{number}", two / "backups/pre-update-20190101T000000000000Z.tar.zst", two,
+                     self.guest.engine.parent / "mine", self.guest.opt / "runtime/mine",
+                     self.guest.root / "var/log/labrack/mailpit/default/0.log"):
+            for flags in ([], ["--check"]):
+                with self.subTest(path, flags=flags):
+                    self.fails(self.guest.rack("backup", "--app", "mailpit", "--output", path, *flags),
+                               "which rack manages")
+                    self.assertEqual(self.guest.tree().keys(), before.keys())
+        for name in (f".staging-{number}", f".old-{number}"):  # outside, and in backups/, nothing takes these names
+            for path in (self.guest.root / name, self.guest.dir() / "backups" / name):
+                self.ok(self.guest.rack("backup", "--output", path))
+                self.assertEqual(self.subjects(path), ["before"])
+
     def test_tidying_up_cannot_fail_a_backup(self):
         self.ready()
         engine, output = self.engine(), self.guest.root / "mine.tar.zst"
