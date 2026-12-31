@@ -325,9 +325,10 @@ def _asset(source, listings, name):
     if not all(given) or any(asset != found[0] for asset in found):
         raise Failure(f"{source} has conflicting metadata: {name} is not the same wherever it is listed")
     number = found[0]["id"]
-    others = {asset["name"] for release in listings for asset in release["assets"] if asset.get("id") == number} - {name}
-    if number is not None and others:
-        raise Failure(f"{source} has conflicting metadata: asset {number} is listed as {name} and as {others.pop()}")
+    names = {asset["name"] for release in listings for asset in release["assets"] if asset.get("id") == number}
+    if number is not None and names != {name}:
+        raise Failure(f"{source} has conflicting metadata: asset {number} is listed as "
+                      f"{' and as '.join(sorted(names))}")
     return found[0]
 
 
