@@ -106,7 +106,11 @@ class Release(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout.splitlines()[-1]), (0, "published v0.1.0-rc.1"), done.stderr)
         uploads = [words[0].partition("?name=")[2] for words, _ in calls if "?name=" in words[0]]
         self.assertEqual(uploads, [NAME, "labrack", "SHA256SUMS"])
-        self.assertIs(json.loads(calls[-1][1])["draft"], False)
+        self.assertEqual(json.loads(calls[-1][1]), {"draft": False, "make_latest": "false"})
+        done, calls = run(ROOT / "release/publish.py", "production", "--version", "v0.1.0", "--ref", "0" * 40,
+                          "--tree", ROOT, GITHUB_REF="refs/heads/main")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse(calls)
         done, _ = run(ROOT / "site/generate.py", work / "site")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads((work / "site/channels/stable.json").read_text())["tag"], None)

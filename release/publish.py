@@ -71,7 +71,7 @@ def publish(api, releases, tag, commit, assets, prerelease):
         if draft is None:
             draft = api.create({**fields, "draft": True})
         attach(api, draft, assets)
-        api.update(draft, {**fields, "draft": False, "make_latest": "false" if prerelease else "true"})
+        api.update(draft, {"draft": False, "make_latest": "false" if prerelease else "true"})
     except github.Failure as problem:
         if "HTTP 403" in str(problem) or "HTTP 404" in str(problem):
             raise github.Failure(
