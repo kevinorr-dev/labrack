@@ -1,5 +1,6 @@
 """Swap a checked, staged bundle into an instance, so that a crash at any point can be undone or repeated."""
 import contextlib
+import ctypes
 import os
 import shutil
 import subprocess
@@ -24,6 +25,21 @@ def remove(path):
         shutil.rmtree(path)
     else:
         path.unlink(missing_ok=True)
+
+
+def publish(source, target):
+    """Rename a file, or raise FileExistsError when something has the new name, however late it came."""
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        raise
+    except OSError:  # a filesystem without hard links, such as a network share
+        libc, here, no_replace = ctypes.CDLL(None, use_errno=True), -100, 1
+        if libc.renameat2(here, os.fsencode(source), here, os.fsencode(target), no_replace):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), str(target)) from None
+    else:
+        os.unlink(source)
 
 
 def place(instance, staging, old):

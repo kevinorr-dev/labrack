@@ -552,10 +552,11 @@ def write_bundle(inst, kind, live, mounts=None):
 
 def publish_bundle(inst, final, made):
     """Give the verified .part file its final name. That is recorded first, so that abandon() can take it back."""
-    if os.path.lexists(final):
-        raise Failure(f"{final} exists already")
     inst.mark(published={"path": str(final), "sha256": made["sha256"]})
-    os.rename(inst.operation["part"], final)
+    try:
+        place.publish(inst.operation["part"], final)
+    except FileExistsError:
+        raise Failure(f"{final} exists already") from None
     state.sync_dir(Path(final).parent)
 
 
@@ -741,9 +742,8 @@ def backup(inst, args):
     if AUTOMATIC.fullmatch(final.name) and target == backups:
         raise Failure(f"{final.name} is a name for automatic backups, which are deleted when newer ones exist; "
                       "use another")
-    for path in (final, Path(f"{final}.part")):
-        if os.path.lexists(path):
-            raise Failure(f"{path} exists already")
+    if os.path.lexists(final):
+        raise Failure(f"{final} exists already")
     if args.output and not final.parent.is_dir():
         raise Failure(f"{final.parent} is not a directory")
     for tree in (inst.data, *(map(Path, external.values()) if args.include_mounts else ())):
@@ -761,7 +761,8 @@ def backup(inst, args):
               f"before compression, to {final.parent}")
         return
     running = containers.running(inst.project)
-    inst.begin("backup", "backing_up", part=f"{final}.part", stopped=running if args.stop else [])
+    part = final.with_name(f".rack-{secrets.token_hex(8)}.part")  # another instance may be writing the same output
+    inst.begin("backup", "backing_up", part=str(part), stopped=running if args.stop else [])
     with guarded(inst):
         defaults_written(inst)
         if args.stop:

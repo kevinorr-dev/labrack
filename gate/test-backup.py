@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """`rack backup` and `rack remove`: what a bundle holds, what a failure leaves, and what a removal keeps."""
+import errno
 import json
 import os
 import signal
@@ -13,6 +14,10 @@ import harness
 CONTAINER = "labrack-mailpit-default-mailpit-1"
 
 
+def no_links(*_, **__):
+    raise PermissionError(errno.EPERM, "forced: no hard links on this filesystem")
+
+
 class Backup(harness.GuestCase):
     def ready(self, **options):
         self.install("v1.0.0", **options)
@@ -20,6 +25,9 @@ class Backup(harness.GuestCase):
 
     def pid(self):
         return self.guest.containers()[CONTAINER]["pid"]
+
+    def parts(self, output):
+        return [path for path in output.parent.iterdir() if path.name.endswith(".part")]
 
     def subjects(self, bundle):
         """The messages in a bundle's database, which has to be sound."""
@@ -90,8 +98,8 @@ class Backup(harness.GuestCase):
         (self.guest.docker / "zstd-fail").touch()
         for flags in ([], ["--stop"], ["--stop", "--output", output]):
             self.fails(self.guest.rack("backup", *flags), "backup failed during backing_up", "forced zstd failure")
-            self.assertEqual((self.guest.bundles(), output.exists(), output.with_name("mine.tar.zst.part").exists()),
-                             ([], False, False))
+            self.assertEqual((self.guest.bundles(), output.exists(), self.parts(output)),
+                             ([], False, []))
             self.serves("v1.0.0", "before")
             self.settled("v1.0.0")
 
@@ -176,6 +184,72 @@ class Backup(harness.GuestCase):
                 self.ok(self.guest.rack("backup", "--output", path))
                 self.assertEqual(self.subjects(path), ["before"])
 
+    def two(self):
+        """A second instance, whose bundles hold the message `two`."""
+        self.guest.settings("two")
+        self.ok(self.guest.rack("install", "--app", "mailpit", "--instance", "two"))
+        self.wait_for(lambda: self.guest.app("two"), "the second app to answer")
+        self.guest.send("two", "two")
+
+    def test_two_instances_that_share_an_output(self):
+        """The second one's whole backup runs at each point of the first one's where another writer could show."""
+        self.ready()
+        self.two()
+        engine, output = self.engine(), self.guest.root / "mine.tar.zst"
+        real = {"write_bundle": engine.write_bundle, "mark": engine.Instance.mark}
+
+        def second():
+            self.ok(self.guest.rack("backup", "--app", "mailpit", "--instance", "two", "--output", output))
+
+        def early(*args, **options):
+            second()
+            return real["write_bundle"](*args, **options)
+
+        def late(inst, *args, **options):  # its name is recorded, and not taken yet
+            real["mark"](inst, *args, **options)
+            if "published" in options:
+                self.assertEqual(len(self.parts(output)), 1)
+                second()
+        for name, patch in (("early", harness.unittest.mock.patch.object(engine, "write_bundle", early)),
+                            ("late", harness.unittest.mock.patch.object(engine.Instance, "mark", late))):
+            for links in (True, False):
+                with self.subTest(name, links=links), patch, harness.unittest.mock.patch.object(
+                        engine.os, "link", engine.os.link if links else no_links):
+                    with self.assertRaisesRegex(engine.Failure, "exists already; backup abandoned"):
+                        self.command(engine, "backup", "--output", output)
+                self.assertEqual((self.subjects(output), self.parts(output)), (["two"], []))
+                output.unlink()
+        with harness.unittest.mock.patch.object(engine.os, "link", no_links):
+            self.command(engine, "backup", "--output", output)
+        self.assertEqual((self.subjects(output), self.parts(output)), (["before"], []))
+
+    def test_another_writers_part_file_stays(self):
+        self.ready()
+        engine, output = self.engine(), self.guest.root / "mine.tar.zst"
+        write, theirs = engine.write_bundle, output.with_name("mine.tar.zst.part")
+
+        def meanwhile(*args, **options):
+            theirs.write_text("someone else's")
+            return write(*args, **options)
+        with harness.unittest.mock.patch.object(engine, "write_bundle", meanwhile):
+            self.command(engine, "backup", "--output", output)
+        self.assertEqual((theirs.read_text(), self.subjects(output)), ("someone else's", ["before"]))
+
+    def test_two_backups_race_for_an_output(self):
+        self.ready()
+        self.two()
+        output = self.guest.root / "mine.tar.zst"
+        for _ in range(3):
+            runs = [subprocess.Popen([str(self.guest.shim), "backup", "--app", "mailpit", "--instance", name, "--output",
+                                      str(output)], env=self.guest.env, stdout=subprocess.PIPE, text=True,
+                                     stderr=subprocess.STDOUT) for name in ("default", "two")]
+            outputs = [run.communicate()[0] for run in runs]
+            self.assertEqual(sorted(run.returncode for run in runs), [0, 1], outputs)
+            winner = [run.returncode for run in runs].index(0)
+            self.assertIn("exists already", outputs[1 - winner])
+            self.assertEqual((self.subjects(output), self.parts(output)), ([["before"], ["two"]][winner], []))
+            output.unlink()
+
     def test_tidying_up_cannot_fail_a_backup(self):
         self.ready()
         engine, output = self.engine(), self.guest.root / "mine.tar.zst"
@@ -191,13 +265,13 @@ class Backup(harness.GuestCase):
         output = self.guest.root / "mine.tar.zst"
         (self.guest.docker / "zstd-hang").touch()
         run = self.guest.start("backup", "--stop", "--output", str(output))
-        self.wait_for(output.with_name("mine.tar.zst.part").exists, "the bundle to be started")
+        self.wait_for(lambda: self.parts(output), "the bundle to be started")
         self.assertIsNone(self.guest.app())
         os.kill(run.pid, signal.SIGKILL)
         run.wait()
         (self.guest.docker / "zstd-hang").unlink()
         self.assertIn("backup was interrupted", self.ok(self.guest.rack("recover")))
-        self.assertEqual([path.name for path in self.guest.root.glob("mine*")], [])
+        self.assertEqual((output.exists(), self.parts(output)), (False, []))
         self.serves("v1.0.0", "before")
         self.settled("v1.0.0")
 
