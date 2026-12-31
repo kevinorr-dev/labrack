@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -23,7 +24,7 @@ ENGINE = Path(__file__).resolve().parent.parent
 RELEASE = ENGINE.name
 sys.path.insert(0, str(ENGINE / "ansible/plugins/module_utils"))
 
-from labrack import Failure, bundle, containers, engines, paths, place, runtime, state, versions  # noqa: E402
+from labrack import Failure, bundle, containers, engines, paths, place, runtime, state, tell, versions  # noqa: E402
 
 try:
     from labrack import manifest as manifests
@@ -45,7 +46,16 @@ class Interrupted(Failure):
 
 
 def say(text):
-    print(f"rack: {text}", flush=True)
+    tell(text, sys.stdout)
+
+
+def relay(source, target):
+    """Pass on what a program prints. The program doesn't notice when that can't be written."""
+    with source:
+        while data := source.read1():
+            with contextlib.suppress(OSError):
+                while data:
+                    data = data[os.write(target.fileno(), data):]
 
 
 def timestamp():
@@ -74,6 +84,7 @@ class Instance:
         # so they differ only when a write failed after it had reached the disk.
         self.state = self.known = state.read(self.dir / "state.json")
         self.log = None
+        self.recovering = False
 
     @property
     def operation(self):
@@ -254,11 +265,22 @@ class Instance:
                 env["ANSIBLE_LOG_PATH"] = str(self.log_file())
             command = [str(runtime.python(engine)), "-m", "ansible", "playbook", "-e", f"@{work / 'vars.yml'}",
                        str(engine / f"ansible/playbooks/{playbook}.yml")]
-            child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, start_new_session=True,
-                                     stdout=None if log else subprocess.PIPE,
-                                     stderr=None if log else subprocess.STDOUT)
+            streams, relays = {}, []
+            if not log:
+                streams = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+            elif self.recovering:  # Ansible stops when it can't print, and this run has to reach its end
+                streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+            child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, start_new_session=True, **streams)
+            if log and self.recovering:
+                relays = [threading.Thread(target=relay, args=pair, daemon=True)
+                          for pair in ((child.stdout, sys.stdout), (child.stderr, sys.stderr))]
             try:
-                output, _ = child.communicate()
+                for thread in relays:
+                    thread.start()
+                output = None if relays else child.communicate()[0]
+                child.wait()
+                for thread in relays:
+                    thread.join(10)  # what the run left behind could keep its output open
             except BaseException:
                 child.kill()
                 child.wait()
@@ -271,6 +293,15 @@ class Instance:
             if child.returncode or result["failures"]:
                 raise Failure("; ".join(result["failures"]) or f"{playbook}.yml ended with exit {child.returncode}")
             return result["stats"]
+
+    @contextlib.contextmanager
+    def recovery(self):
+        """Let playbooks run to their end even when nobody can read what they print."""
+        self.recovering = True
+        try:
+            yield
+        finally:
+            self.recovering = False
 
     def log_file(self):
         if not self.log:
@@ -330,7 +361,7 @@ def recover(inst, interrupted=False):
 
     Returns what was done. Every step can be repeated, so recovery can itself be interrupted.
     """
-    with uninterrupted():
+    with uninterrupted(), inst.recovery():
         inst.take_over()
         operation = inst.operation
         state.kill_orphans(operation["id"])
@@ -923,7 +954,8 @@ def remove(inst, args):
         return  # what it recovered was the removal itself
     inst.begin("remove", "applying", purge=args.purge_data)
     try:
-        done = finish_remove(inst)
+        with inst.recovery():  # it can only be finished, so its output is no reason to stop halfway
+            done = finish_remove(inst)
     except Exception:
         if inst.dir.exists() and inst.operation and inst.operation["stage"] == "applying":
             inst.give_up()
@@ -1064,7 +1096,15 @@ def main():
 
 
 if __name__ == "__main__":
+    failure = None
     try:
         main()
     except (Failure, OSError) as problem:
-        sys.exit(f"rack: {problem}")
+        failure = problem
+    try:
+        sys.stdout.flush()
+    except OSError as problem:
+        failure = failure or f"the command ended, but its output could not be written: {problem}"
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # else Python tries again, and exits with 120
+    if failure:
+        sys.exit(f"rack: {failure}")

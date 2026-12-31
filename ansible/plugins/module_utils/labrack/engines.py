@@ -6,7 +6,7 @@ import shutil
 import sys
 import tarfile
 
-from . import Failure, fetch, paths, runtime, state
+from . import Failure, fetch, paths, runtime, state, tell
 
 CONTRACT = 1  # what rack-engine and the playbooks of another release must agree on: ansible/README.md
 
@@ -95,7 +95,7 @@ def update_shim(engine):
             finally:
                 temp.unlink(missing_ok=True)
     except (OSError, ValueError, KeyError, SyntaxError, TypeError) as error:
-        print(f"rack: warning: {shim} was not updated from engine {engine.name}: {error}", file=sys.stderr)
+        tell(f"warning: {shim} was not updated from engine {engine.name}: {error}", sys.stderr)
 
 
 def require(engine):

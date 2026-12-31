@@ -509,6 +509,84 @@ class Backup(harness.GuestCase):
         self.serves("v1.0.0", "before")
         self.settled("v1.0.0")
 
+    def unread(self, output, *command, stderr=subprocess.PIPE):
+        """Run rack with an output that can't be written: a full disk, or a pipe that nobody reads."""
+        if output == "full":
+            unwritable = os.open("/dev/full", os.O_WRONLY)
+        else:
+            reader, unwritable = os.pipe()
+            os.close(reader)
+        done = subprocess.run([self.guest.shim, *command], env=self.guest.env, stdout=unwritable, stderr=stderr,
+                              text=True)
+        os.close(unwritable)
+        return done
+
+    def test_output_that_cannot_be_written(self):
+        """The backup may fail for it, as Ansible does. The app runs again either way."""
+        self.ready()
+        output = self.guest.root / "mine.tar.zst"
+        for unwritable in ("full", "pipe"):
+            with self.subTest(unwritable):
+                done = self.unread(unwritable, "backup", "--stop", "--output", output)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                ended = "the command ended, but its output could not be written" in done.stderr
+                self.assertRegex(done.stderr.splitlines()[-1], "^rack: ")
+                self.assertTrue(ended or "backup abandoned; the app is on v1.0.0" in done.stderr, done.stderr)
+                self.assertEqual((output.exists(), self.parts(output)), (ended, []))
+                self.assertFalse(ended and unwritable == "full")
+                self.settled("v1.0.0")
+                output.unlink(missing_ok=True)
+                self.assertNotEqual(self.unread(unwritable, "backup", "--stop", stderr=subprocess.STDOUT).returncode, 0)
+                self.serves("v1.0.0", "before")
+                self.settled("v1.0.0")
+                self.assertIn("output could not be written", self.unread(unwritable, "remove").stderr)
+                self.assertEqual((self.guest.containers(), self.guest.state()["status"]), ({}, "removed"))
+                self.ok(self.guest.rack("install"))
+
+    def test_output_that_cannot_be_written_during_recovery(self):
+        """A rollback has playbooks of its own. The output is lost once the new version is being started."""
+        self.ready()
+        self.guest.publish("v2.0.0", "v1.0.0")
+        self.guest.set("broken", ["v2.0.0"])
+        for unwritable in ("full", "pipe"):  # what only prints says so too
+            done = self.unread(unwritable, "status")
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("output could not be written", done.stderr)
+        engine = self.engine()
+        play, full, before = engine.Instance.play, os.open("/dev/full", os.O_WRONLY), [os.dup(1), os.dup(2)]
+        for number in (*before, full):
+            self.addCleanup(os.close, number)
+
+        def losing(inst, playbook, step, *args, **options):
+            if step == "verify":
+                harness.sys.stdout.flush()
+                os.dup2(full, 1)
+                os.dup2(full, 2)
+            return play(inst, playbook, step, *args, **options)
+        try:
+            with harness.unittest.mock.patch.object(engine.Instance, "play", losing), \
+                    self.assertRaisesRegex(engine.Failure, "failed during verifying.*rolled back"):
+                self.command(engine, "update", "--app-only")
+        finally:
+            for number, saved in enumerate(before, 1):
+                os.dup2(saved, number)
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+        self.guest.set("broken", [])
+        for unwritable, stage in (("full", "applying"), ("pipe", "verifying")):
+            self.guest.set("faults", [{"match": " up ", "do": "hang", "stage": stage}])
+            calls = len(self.guest.calls())
+            run = self.guest.start("update", "--app-only")
+            self.wait_for(lambda stage=stage, calls=calls: self.guest.operation().get("stage") == stage
+                          and " up " in self.guest.calls()[calls:].splitlines()[-1], f"the update to reach {stage}")
+            os.kill(run.pid, signal.SIGKILL)
+            run.wait()
+            self.guest.set("faults", [])
+            done = self.unread(unwritable, "recover")
+            self.assertIn("output could not be written", done.stderr)
+            self.serves("v1.0.0", "before")
+            self.settled("v1.0.0")
+
     def test_a_file_that_cannot_be_removed_does_not_keep_the_app_stopped(self):
         self.ready()
         engine, unlink = self.engine(), Path.unlink
