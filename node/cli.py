@@ -21,7 +21,8 @@ HELP = {
     "name": "the guest's hostname (default: the app)", "target": "what to create (default: docker-lxc)",
     "storage": "storage for the guest's disk (default: the only one that takes containers)",
     "bridge": "network bridge (default: vmbr0)", "vlan": "VLAN tag",
-    "ip": "dhcp (default), or <address>/<prefix>,gw=<gateway>[,dns=<server>]", "restore": "restore this backup instead of installing"}
+    "ip": "dhcp (default), or <address>/<prefix>,gw=<gateway>[,dns=<server>]",
+    "restore": "restore this backup instead of installing"}
 
 
 def arguments():
@@ -89,15 +90,15 @@ def job(args, node):
 
 
 def call(args, node, remote):
-    """A command where it was typed. `node` is this machine if it is one, and `remote` makes an SSH from a target."""
+    """A command where it was typed. `node.pve` is None when that isn't a node, and `remote` makes an SSH."""
     def there(connection):
         return places.There(connection, node.archive, node.mirrors)
 
     def to_node(other):
-        here = getattr(caller.place, "ssh", None)
-        return there(here.to_node(other.name, other.address) if here else ssh.cluster_node(other.name, other.address))
+        return there(first.to_node(other.name, other.address))
+    first = remote(args.pve_host)
     if args.pve_host:
-        place = there(remote(args.pve_host))
+        place = there(first)
     elif node.pve:
         place = places.Here(node)
     else:

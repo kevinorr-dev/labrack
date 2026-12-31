@@ -132,7 +132,7 @@ class Proxmox:
         guest = self._guest(int(path.split("/")[4]))
         if digest != guest.digest():
             raise Failure("detected modified configuration - file changed by other user? Try again.")
-        guest.config["description"] = description + "\n"  # Proxmox ends it with a newline
+        guest.config["description"] = description.rstrip("\n") + "\n"  # as Proxmox gives it back
 
     def refresh_templates(self):
         self._called("refresh_templates")
@@ -217,7 +217,8 @@ class Proxmox:
         if command[0] == "env":
             write(f"checked {' '.join(command[1:])}\n")
             return 0
-        self.finish(guest, write)
+        if guest.unit and guest.unit["id"] == command[-1]:
+            self.finish(guest, write)
         return 0
 
     @staticmethod

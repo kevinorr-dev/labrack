@@ -9,7 +9,8 @@ from node import Failure, archive, cli, jobs
 
 
 class SSH:
-    """`target` is the name of a node. Each test that opens a directory has to close it: `open_directories` tells."""
+    """`target` is the name of a node, or None for the machine that this runs on. `open_directories` are those that
+    nobody has closed yet."""
     open_directories = []
 
     def __init__(self, cluster, target):

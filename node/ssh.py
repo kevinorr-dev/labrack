@@ -22,12 +22,14 @@ rm -rf "$1\""""
 
 class SSH:
     def __init__(self, target, options=(), via=None):
-        """`via` is the machine from which this one is reached, when that isn't this one."""
+        """`via` is the machine from which this one is reached. Without a target it is this one, which needs no SSH."""
         self.target, self.options, self.via = target, tuple(options), via
 
     def to_node(self, name, address):
-        """Another node of the cluster, reached from this machine as Proxmox itself does it."""
-        return cluster_node(name, address, self)
+        """Another node of the cluster, reached from this one as Proxmox itself does it."""
+        return SSH(f"root@{address}", ("-o", "BatchMode=yes", "-o", f"HostKeyAlias={name}", "-o",
+                                       f"UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts", "-o",
+                                       "GlobalKnownHostsFile=none"), self)
 
     def open(self, archive, sha256, strip):
         """Copy a release archive there, check it there and unpack it. Returns the directory that holds it."""
@@ -59,6 +61,9 @@ class SSH:
         return self._run(CLOSE, directory).returncode == 0
 
     def command(self, words):
+        """What to run here so that these words run there."""
+        if not self.target:
+            return list(words)
         command = ["ssh", *OPTIONS, *self.options, "--", self.target, shlex.join(words)]
         return self.via.command(command) if self.via else command
 
@@ -67,9 +72,3 @@ class SSH:
             return subprocess.run(self.command(["sh", "-c", script, "labrack", *arguments]), stdin=stdin, stdout=stdout)
         except OSError as error:
             raise Failure(f"ssh can't be started: {error}") from None
-
-
-def cluster_node(name, address, via=None):
-    return SSH(f"root@{address}", ("-o", "BatchMode=yes", "-o", f"HostKeyAlias={name}", "-o",
-                                   f"UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts", "-o",
-                                   "GlobalKnownHostsFile=none"), via)
