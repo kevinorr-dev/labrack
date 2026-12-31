@@ -11,6 +11,10 @@ class GitHub:
     def releases(self):
         return copy.deepcopy(self.made)
 
+    def latest_release(self):
+        self._fail("latest")
+        return next(item for item in reversed(self.releases()) if item.get("make_latest") == "true")
+
     def tags(self):
         return list(self.git_tags)
 

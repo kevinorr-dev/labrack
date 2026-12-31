@@ -23,11 +23,17 @@ class GitHub:
             raise Failure(f"gh api {path}: the answer is not JSON") from None
 
     def _all(self, path):
-        return [item for page in self._api(f"repos/{self.repository}/{path}", "--paginate", "--slurp") for item in page]
+        pages = self._api(f"repos/{self.repository}/{path}", "--paginate", "--slurp")
+        if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+            raise Failure(f"gh api {path}: expected pages of results")
+        return [item for page in pages for item in page]
 
     def releases(self):
         """Every release, with drafts when the token may see them."""
         return self._all("releases?per_page=100")
+
+    def latest_release(self):
+        return self._api(f"repos/{self.repository}/releases/latest")
 
     def tags(self):
         return [ref["ref"].removeprefix("refs/tags/") for ref in self._all("git/matching-refs/tags/v")]

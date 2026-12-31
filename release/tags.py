@@ -19,10 +19,14 @@ def _published(releases, pattern, prerelease):
             and (match := pattern.fullmatch(release["tag_name"]))]
 
 
-def latest_production(releases):
-    """The tag of the highest production version, or None."""
-    found = _published(releases, PRODUCTION, False)
-    return max(found, key=lambda pair: pair[0])[1]["tag_name"] if found else None
+def latest_production(api, releases):
+    """GitHub's Latest release, or None when no production release has been published."""
+    if not _published(releases, PRODUCTION, False):
+        return None
+    latest = api.latest_release()
+    if not _published([latest], PRODUCTION, False):
+        raise ValueError("GitHub's Latest release does not have a production version")
+    return latest["tag_name"]
 
 
 def newest_rc(releases):
@@ -31,9 +35,8 @@ def newest_rc(releases):
     return max(found, key=lambda pair: (pair[1]["published_at"], pair[0]))[1]["tag_name"] if found else None
 
 
-def next_rc(releases, tags):
+def next_rc(latest, releases, tags):
     """The tag of the next release candidate: of the next version, and above every tag it has already."""
-    latest = latest_production(releases)
     if latest:
         major, minor, _ = map(int, PRODUCTION.fullmatch(latest).groups())
         version = f"v{major}.{minor + 1}.0"

@@ -19,7 +19,8 @@ Releases are immutable: a published tag and its assets never change, and a tag n
 | `v<next>-rc.<n>` | Every merge to `main` ([`rc-release.yml`](.github/workflows/rc-release.yml)) | A prerelease for testing, in `channels/rc.json` |
 | `vX.Y.Z` | By hand ([`release.yml`](.github/workflows/release.yml)) | The production release, in `channels/stable.json` |
 
-`<next>` is `v0.1.0` until there is a production release, then the minor version after the highest one. To publish a
+`<next>` is `v0.1.0` until there is a production release, then the minor version after the one GitHub marks Latest.
+The stable channel also follows GitHub's Latest release. To publish a
 production release of a tested commit (its whole ID) or release candidate:
 
 ```bash

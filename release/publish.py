@@ -57,7 +57,7 @@ def publish(api, releases, tag, commit, assets, prerelease):
 
 def candidate(api, builder, tree, commit, target):
     releases = api.releases()
-    tag = tags.next_rc(releases, api.tags())
+    tag = tags.next_rc(tags.latest_production(api, releases), releases, api.tags())
     publish(api, releases, tag, commit, builder(tree, tag, target), prerelease=True)
     return tag
 

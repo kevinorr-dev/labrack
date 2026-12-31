@@ -80,9 +80,9 @@ def section(app):
     return "\n".join([*lines, "</section>"])
 
 
-def files(repository, catalog, releases, apps_of):
+def files(repository, catalog, releases, stable, apps_of):
     """The content of every file of the site, by name. `apps_of` gives the app IDs of a release."""
-    channels = {"stable": tags.latest_production(releases), "rc": tags.newest_rc(releases)}
+    channels = {"stable": stable, "rc": tags.newest_rc(releases)}
     has = {channel: apps_of(tag) if tag else set() for channel, tag in channels.items()}
     for app in catalog:
         channel = next((channel for channel in CHANNELS if app["id"] in has[channel]), None)
@@ -102,13 +102,16 @@ def main():
     target = Path(sys.argv[1])
     repository = json.loads((ROOT / "ansible/engine.json").read_text())["repository"]
     try:
-        made = files(repository, apps(ROOT), github.GitHub(repository).releases(), lambda tag: released(ROOT, tag))
+        api = github.GitHub(repository)
+        releases = api.releases()
+        stable = tags.latest_production(api, releases)
+        made = files(repository, apps(ROOT), releases, stable, lambda tag: released(ROOT, tag))
         for name, content in made.items():
             path = target / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
             print(path)
-    except (Failure, OSError, github.Failure, subprocess.CalledProcessError) as problem:
+    except (Failure, OSError, ValueError, github.Failure, subprocess.CalledProcessError) as problem:
         sys.exit(f"generate.py: {problem}")
 
 

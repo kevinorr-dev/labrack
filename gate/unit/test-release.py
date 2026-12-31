@@ -26,21 +26,28 @@ def release(tag, prerelease=False, draft=False, at="2026-01-01T00:00:00Z"):
 class Tags(unittest.TestCase):
     def test_the_next_release_candidate(self):
         done = [release("v0.5.0"), release("v0.4.9"), release("v0.10.0", draft=True), release("v0.9.0", True)]
-        for releases, git, expected in (
-                ([], [], "v0.1.0-rc.1"),
-                ([], ["v0.1.0-rc.2", "v0.1.0-rc.10", "v0.2.0-rc.30", "v0.1.0-rc.x"], "v0.1.0-rc.11"),
-                ([release("v0.1.0-rc.4", True)], [], "v0.1.0-rc.5"),
-                ([release("v0.1.0-rc.1", True, draft=True)], [], "v0.1.0-rc.1"),  # nothing was published
-                (done, ["v0.5.0"], "v0.6.0-rc.1"),
-                (done, ["v0.6.0-rc.1"], "v0.6.0-rc.2")):
+        for latest, releases, git, expected in (
+                (None, [], [], "v0.1.0-rc.1"),
+                (None, [], ["v0.1.0-rc.2", "v0.1.0-rc.10", "v0.2.0-rc.30", "v0.1.0-rc.x"], "v0.1.0-rc.11"),
+                (None, [release("v0.1.0-rc.4", True)], [], "v0.1.0-rc.5"),
+                (None, [release("v0.1.0-rc.1", True, draft=True)], [], "v0.1.0-rc.1"),
+                ("v0.5.0", done, ["v0.5.0"], "v0.6.0-rc.1"),
+                ("v0.5.0", done, ["v0.6.0-rc.1"], "v0.6.0-rc.2")):
             with self.subTest(expected):
-                self.assertEqual(tags.next_rc(releases, git), expected)
+                self.assertEqual(tags.next_rc(latest, releases, git), expected)
 
     def test_the_channels(self):
         releases = [release("v0.9.0"), release("v0.10.0"), release("v0.11.0", draft=True),
                     release("v0.11.0-rc.2", True, at="2026-02-01T00:00:00Z"),
                     release("v0.11.0-rc.1", True, at="2026-03-01T00:00:00Z"), release("nightly", True)]
-        self.assertEqual((tags.latest_production(releases), tags.newest_rc(releases)), ("v0.10.0", "v0.11.0-rc.1"))
+        api = GitHub()
+        api.made = releases
+        releases[0]["make_latest"] = "true"
+        self.assertEqual((tags.latest_production(api, releases), tags.newest_rc(releases)),
+                         ("v0.9.0", "v0.11.0-rc.1"))
+        api.fails["latest"] = "HTTP 404"
+        with self.assertRaisesRegex(github.Failure, "404"):
+            tags.latest_production(api, releases)
 
 
 class Publish(unittest.TestCase):
@@ -66,6 +73,8 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.production(), "v0.1.0")
         self.check("v0.1.0", False, "true")
         self.assertEqual(self.candidate(), "v0.2.0-rc.1")
+        self.production(version="v0.0.9")
+        self.assertEqual(self.candidate(), "v0.1.0-rc.3")
 
     def test_refuses_before_it_creates_anything(self):
         self.api.published("v0.1.0")
@@ -105,9 +114,9 @@ class Site(unittest.TestCase):
     def setUpClass(cls):
         cls.apps = generate.apps(ROOT)
 
-    def site(self, releases, **apps_of):
+    def site(self, releases, stable=None, **apps_of):
         catalog = [dict(app) for app in self.apps]
-        made = generate.files("kevinorr-dev/labrack", catalog, releases,
+        made = generate.files("kevinorr-dev/labrack", catalog, releases, stable,
                               lambda tag: apps_of.get(tag.replace(".", "_").replace("-", "_"), {"mailpit"}))
         channels = [json.loads(made[f"channels/{name}.json"])["tag"] for name in ("stable", "rc")]
         [mailpit] = [app for app in json.loads(made["catalog.json"])["apps"] if app["id"] == "mailpit"]
@@ -126,14 +135,14 @@ class Site(unittest.TestCase):
         self.assertEqual(page.count("curl -fsSL"), 1)
 
     def test_with_a_production_release(self):
-        releases = [release("v0.1.0"), release("v0.2.0-rc.1", True)]
-        channels, mailpit, page = self.site(releases)
+        releases = [release("v0.1.0"), release("v0.2.0-rc.1", True), release("v0.1.1")]
+        channels, mailpit, page = self.site(releases, stable="v0.1.0")
         self.assertEqual(channels, ["v0.1.0", "v0.2.0-rc.1"])
         self.assertEqual(mailpit["install"]["command"], self.command("v0.1.0"))
         self.assertNotIn("Testing build", page)
         self.assertNotIn("v0.2.0-rc.1/labrack", page)
         # An app that the production release lacks is offered from the candidate that has it
-        _, mailpit, page = self.site(releases, v0_1_0=set())
+        _, mailpit, page = self.site(releases, stable="v0.1.0", v0_1_0=set())
         self.assertEqual(mailpit["install"]["command"], self.command("v0.2.0-rc.1"))
         self.assertIn("Testing build", page)
 
