@@ -153,6 +153,21 @@ class Resolve(harness.unittest.TestCase):
             {"digest": "latest", "platform": {"os": "linux", "architecture": "amd64"}}]})
         self.refuses("malformed", "'latest' is not a SHA-256 digest")
 
+    def test_sizes_that_are_no_byte_counts(self):
+        release = self.upstream.engine("v0.2.0")
+        for size in (-1, -99999, 1.5, 1e3, "1000", None, True, [1]):
+            with self.subTest(size=size):
+                self.upstream.releases("axllent/mailpit", ["v1.0.0"])
+                for part in ({"size": size}, {"config_size": size}):
+                    self.upstream.image("v1.0.0", **part)
+                    self.refuses("docker.io/axllent/mailpit:v1.0.0", "malformed", f"size {size!r} is not a number of")
+                release["assets"][0]["size"] = size
+                self.upstream.releases("kevinorr-dev/labrack", [release])
+                with self.assertRaisesRegex(Failure, "v0.2.0 of kevinorr-dev/labrack is malformed: .*is not a number"):
+                    resolve.engine("kevinorr-dev/labrack")
+        self.upstream.image("v1.0.0", size=0, config_size=0)
+        self.assertEqual(self.app()["download_size"], 0)
+
     def test_registry_tags_as_the_source(self):
         self.upstream.put("/v2/axllent/mailpit/tags/list?n=1000", {"tags": ["latest", "1", "1.9", "1.10.1", "1.11"]},
                           Link='</v2/axllent/mailpit/tags/list?n=1000&last=x>; rel="next"')

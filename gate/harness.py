@@ -157,7 +157,8 @@ class Upstream:
                 body.append({"id": item["tag_name"], "draft": False, "prerelease": False, "assets": [], **item})
             self.put(path if number == 1 else f"{path}&page={number}", body, **headers)
 
-    def image(self, tag, name="axllent/mailpit", platforms=("linux/amd64", "linux/arm64"), size=1000):
+    def image(self, tag, name="axllent/mailpit", platforms=("linux/amd64", "linux/arm64"), size=1000,
+              config_size=1):
         """Publish an image. Returns its digest.
 
         A platform is os/architecture[/variant], or a pair of what the index says and what the image's config says.
@@ -174,7 +175,8 @@ class Upstream:
         for number, platform in enumerate(platforms):
             stated, actual = (platform, platform) if isinstance(platform, str) else platform
             config = blob("blobs", {"for": f"{tag} {number}", **described(actual)})
-            digest = blob("manifests", {"config": {"digest": config, "size": 1}, "layers": [{"size": size}]})
+            digest = blob("manifests", {"config": {"digest": config, "size": config_size},
+                                        "layers": [{"size": size}]})
             manifests.append({"digest": digest, "platform": described(stated)})
         index = json.dumps({"tag": tag, "manifests": manifests}).encode()
         digest = "sha256:" + hashlib.sha256(index).hexdigest()

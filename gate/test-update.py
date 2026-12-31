@@ -109,6 +109,22 @@ class Update(harness.GuestCase):
         self.serves("v2.0.0", "before")
         self.settled("v2.0.0")
 
+    def test_a_size_below_zero_is_no_room_on_the_disk(self):
+        """A download that claims to be negative would make up for the space that the backup needs."""
+        self.install("v1.0.0")
+        state, wrong = self.guest.state(), "is not a number of bytes"
+        self.guest.publish("v2.0.0", "v1.0.0", size=-99999)
+        for flags in (["--check"], []):
+            self.fails(self.guest.rack("update", "--app-only", *flags), "v2.0.0", wrong)
+        release = self.upstream.engine("v0.2.0")
+        release["assets"][0]["size"] = -99999
+        self.upstream.releases("kevinorr-dev/labrack", [release])
+        for flags in (["--check"], []):
+            self.fails(self.guest.rack("update", "--engine-only", *flags), "v0.2.0", wrong)
+        self.fails(self.guest.rack("install", "--app", "mailpit", "--instance", "two"), "v2.0.0", wrong)
+        self.assertEqual((self.guest.state(), self.guest.dir("two").exists()), (state, False))
+        self.settled("v1.0.0")
+
     def test_a_failed_first_install_changes_nothing(self):
         self.upstream.releases("axllent/mailpit", ["v1.0.0"])
         self.fails(self.guest.rack("install", "--app", "mailpit"), "has no tag v1.0.0")

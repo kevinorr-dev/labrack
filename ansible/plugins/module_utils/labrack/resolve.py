@@ -170,7 +170,7 @@ class Registry:
                               f"and that image's config says {_named(actual)}")
             if _rank(actual, arch) is None:
                 raise Failure(f"{self.image}:{tag} has no linux/{arch} image (it has {_named(actual)})")
-            size = image["config"]["size"] + sum(layer["size"] for layer in image["layers"])
+            size = _bytes(image["config"]["size"]) + sum(_bytes(layer["size"]) for layer in image["layers"])
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise Failure(f"{self.image}:{tag}: the registry's manifest is malformed: {error!r}") from None
         return digest, size
@@ -218,6 +218,12 @@ def _sha256(digest):
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError(f"{digest!r} is not a SHA-256 digest")
     return digest
+
+
+def _bytes(size):
+    if type(size) is not int or size < 0:  # a bool is an int too
+        raise ValueError(f"size {size!r} is not a number of bytes")
+    return size
 
 
 def debian_package(source, arch):
@@ -305,7 +311,7 @@ def engine(repository):
                 raise Failure(f"release {tag} of {repository} has no {name}")
         url = assets[archive]["browser_download_url"]
         sums = _github_get(assets["SHA256SUMS"]["browser_download_url"])[0].decode()
-        size, stated = int(assets[archive]["size"]), assets[archive].get("digest")
+        size, stated = _bytes(assets[archive]["size"]), assets[archive].get("digest")
     except (KeyError, TypeError, ValueError) as error:
         raise Failure(f"release {tag} of {repository} is malformed: {error!r}") from None
     listed = {digest for digest, name in re.findall(r"^([0-9a-f]{64}) [ *](.+)$", sums, re.M) if name == archive}
