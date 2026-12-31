@@ -1,0 +1,31 @@
+# Rendered by Labrack on every deploy. Change settings.yml and run `rack install` instead.
+{% set image = labrack_artifacts.mailpit %}
+services:
+  mailpit:
+    image: {{ (image.image ~ ':' ~ image.tag ~ '@' ~ image.digest) | compose_string }}
+    restart: {{ labrack_restart | compose_string }}
+    environment:
+      MP_DATABASE: {{ mailpit_database | compose_string }}
+      MP_MAX_MESSAGES: {{ labrack_settings.max_messages | compose_string }}
+      MP_LABEL: {{ labrack_settings.label | compose_string }}
+{% if mailpit_secrets.ui_auth is defined %}
+      MP_UI_AUTH_FILE: {{ mailpit_ui_auth_file | compose_string }}
+{% endif %}
+    ports:
+      - "{{ labrack_settings.http_port }}:8025"
+      - "{{ labrack_settings.smtp_port }}:1025"
+    volumes:
+      - type: bind
+        source: {{ (labrack_dir ~ '/data/mail') | compose_string }}
+        target: /data
+{% if mailpit_secrets.ui_auth is defined %}
+      - type: bind
+        source: {{ (labrack_dir ~ '/config/ui-auth') | compose_string }}
+        target: {{ mailpit_ui_auth_file | compose_string }}
+        read_only: true
+{% endif %}
+{% if mailpit_secrets.ui_auth is defined %}
+    labels:
+      # Mailpit reads the password file only when it starts, so a changed file has to make a new container.
+      labrack.ui-auth-written: {{ mailpit_password_file.stat.mtime | compose_string }}
+{% endif %}

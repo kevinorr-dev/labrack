@@ -1,0 +1,7 @@
+# Swap the staged data, settings and secrets into the instance. What they replace goes to labrack_old.
+- name: Replace the instance's data, settings and secrets
+  labrack_place:
+    instance: "{{ labrack_dir }}"
+    staging: "{{ labrack_staging }}"
+    old: "{{ labrack_old }}"
+    mounts: "{{ labrack_mounts }}"

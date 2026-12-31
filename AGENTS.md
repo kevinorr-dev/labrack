@@ -53,10 +53,11 @@ rebuild them. The gate's fakes test what our code decides; the issue's own check
 
 ## Checks
 
-`bash gate/test.sh` runs the gate, and CI runs the same. It needs Python 3.12 or newer and Git, and no lab. Tests use
-made-up values only. Read [`gate/README.md`](gate/README.md) before writing a test: it says which tier a test goes in,
-how fakes work and how to run one file. Evidence for one issue that later work doesn't need is a
-[proof](gate/proofs/README.md).
+`bash gate/test.sh` runs the gate, and CI runs the same. It needs Python 3.13 or newer with its `venv` module, Git and
+`zstd`; no Docker, Ansible, root or lab. The first run downloads the engine's pinned Ansible to `~/.cache/labrack-gate`,
+and later ones need no network until a pin in `ansible/` changes. Tests use made-up values only. Read
+[`gate/README.md`](gate/README.md) before writing a test: it says which tier a test goes in, how fakes work and how to
+run one file. Evidence for one issue that later work doesn't need is a [proof](gate/proofs/README.md).
 
 A new clone outside Sinew needs the hook and the pattern file set once:
 

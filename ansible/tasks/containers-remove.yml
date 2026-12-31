@@ -1,0 +1,36 @@
+# Stop and remove the project's containers and networks, found by label, so that no Compose file is needed.
+- name: Find the app's containers
+  ansible.builtin.command:
+    argv: [docker, ps, --all, --quiet, --filter, "label=com.docker.compose.project={{ labrack_project }}"]
+  register: labrack_containers
+  changed_when: false
+
+- name: Stop the app's containers
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'stop'] + labrack_containers.stdout_lines }}"
+  when: labrack_containers.stdout_lines | length > 0
+  changed_when: true
+
+- name: Remove the app's containers
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'rm'] + labrack_containers.stdout_lines }}"
+  when: labrack_containers.stdout_lines | length > 0
+  changed_when: true
+
+- name: Find the app's networks
+  ansible.builtin.command:
+    argv: [docker, network, ls, --quiet, --filter, "label=com.docker.compose.project={{ labrack_project }}"]
+  register: labrack_networks
+  changed_when: false
+
+- name: Remove the app's networks
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'network', 'rm'] + labrack_networks.stdout_lines }}"
+  when: labrack_networks.stdout_lines | length > 0
+  changed_when: true
+
+- name: Remove the rendered files
+  ansible.builtin.file:
+    path: "{{ labrack_dir }}/{{ item }}"
+    state: absent
+  loop: [docker-compose.yml, config]

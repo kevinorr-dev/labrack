@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Install, update, back up, restore and remove app instances in this guest.
+
+`rack` runs the engine that installed the instance. Results go to standard output, and a failure ends with one line
+starting with `rack:` and a non-zero exit code.
+"""
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+ENGINE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ENGINE / "ansible/plugins/module_utils"))
+
+from labrack import cli  # noqa: E402
+
+if __name__ == "__main__":
+    cli.main(ENGINE)

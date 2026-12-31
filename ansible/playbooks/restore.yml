@@ -1,0 +1,52 @@
+# Steps: unpack (into staging only) and place. For recovery: unpack-rollback and rollback put a verified bundle back,
+# and undo puts back what place replaced in an instance that had nothing to back up.
+- name: "Restore {{ labrack_app }}/{{ labrack_instance }}: {{ labrack_step }}"
+  hosts: localhost
+  tasks:
+    - name: Unpack the bundle
+      ansible.builtin.include_tasks: ../tasks/restore.yml
+      when: labrack_step in ['unpack', 'unpack-rollback']
+
+    - name: Check the unpacked data
+      ansible.builtin.include_role:
+        name: "{{ labrack_role }}"
+        tasks_from: restore
+      when: labrack_step == 'unpack'
+
+    - name: Replace the instance's files
+      ansible.builtin.include_tasks: ../tasks/place.yml
+      when: labrack_step in ['place', 'rollback']
+
+    - name: Put back what was replaced
+      labrack_place:
+        instance: "{{ labrack_dir }}"
+        old: "{{ labrack_old }}"
+        state: undone
+      when: labrack_step == 'undo'
+
+    - name: Remove the containers of an app that was not installed
+      ansible.builtin.include_tasks: ../tasks/containers-remove.yml
+      when: labrack_step in ['undo', 'rollback'] and not labrack_redeploy
+
+    - name: Start the prior version
+      when: labrack_step == 'rollback' and labrack_redeploy
+      block:
+        - name: Start it without boot auto-start
+          ansible.builtin.include_role:
+            name: "{{ labrack_role }}"
+          vars:
+            labrack_state: present
+            labrack_restart: "no"
+
+        - name: Check its health
+          ansible.builtin.include_tasks: ../tasks/health.yml
+
+        - name: Restore the normal restart policy
+          ansible.builtin.include_role:
+            name: "{{ labrack_role }}"
+          vars:
+            labrack_state: present
+            labrack_restart: unless-stopped
+
+        - name: Check its health again
+          ansible.builtin.include_tasks: ../tasks/health.yml

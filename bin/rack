@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""rack: hand a command to the engine that installed the app instance.
+
+Installed as /usr/local/bin/rack. It knows only where state.json is and how to read `schema_version` and
+`engine_release` from it, so it outlives any engine. Run `rack --help` for the commands.
+"""
+import ast
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SHIM_VERSION = 1  # raise it with every change to this file
+SCHEMA_VERSIONS = (1,)  # state.json schemas it can read; a newer shim keeps every older one
+
+OPT = Path(os.environ.get("LABRACK_PREFIX") or "/") / "opt/labrack"
+NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+RELEASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+
+
+def fail(message):
+    sys.exit(f"rack: {message}")
+
+
+def option(args, name):
+    """The value of --name in the arguments, given as two words or with =."""
+    for i, arg in enumerate(args):
+        if arg == name and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith(name + "="):
+            return arg.partition("=")[2]
+    return None
+
+
+def engine_of(app, instance):
+    """The engine release an instance's state.json names, or None when it has no state.json."""
+    for value in (app, instance):
+        if not NAME.fullmatch(value):
+            fail(f"{value!r} is not a name: use lowercase letters, digits and single hyphens")
+    path = OPT / "apps" / app / instance / "state.json"
+    try:
+        state = json.loads(path.read_bytes())
+        schema, release = state["schema_version"], state["engine_release"]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        fail(f"{path} can't be read: {error!r}")
+    if schema not in SCHEMA_VERSIONS:
+        fail(f"{path} has schema_version {schema!r}, which this rack can't read")
+    if not isinstance(release, str) or not RELEASE.fullmatch(release):
+        fail(f"{path} has an invalid engine_release: {release!r}")
+    return release
+
+
+def newest_engine():
+    """For a command about no installed instance: the highest release that is unpacked here."""
+    def key(name):
+        number = r"(?:0|[1-9][0-9]*)"
+        pre = rf"(?:{number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+        match = re.fullmatch(rf"v?({number})\.({number})\.({number})(?:-({pre}(?:\.{pre})*))?"
+                             r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", name)
+        if not match:
+            return (0,), name
+        pre = [(0, int(item), "") if item.isdigit() else (1, 0, item)
+               for item in (match[4] or "").split(".") if item]
+        return (1, *(int(match[i]) for i in (1, 2, 3)), not pre, pre), name
+
+    engines = [path.name for path in (OPT / "engine").glob("*") if RELEASE.fullmatch(path.name) and path.is_dir()]
+    if not engines:
+        fail(f"no engine is installed in {OPT / 'engine'}")
+    return max(engines, key=key)
+
+
+def command_for(release, args):
+    path = OPT / "engine" / release / "bin/rack-engine"
+    if not path.is_file():
+        fail(f"engine {release} is not installed: {path} is missing")
+    return [str(path), *args]
+
+
+def constants(path):
+    """SHIM_VERSION and SCHEMA_VERSIONS of another shim, read without running it."""
+    tree = ast.parse(path.read_text())
+    found = {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
+             if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+             and node.targets[0].id in ("SHIM_VERSION", "SCHEMA_VERSIONS")}
+    return int(found["SHIM_VERSION"]), set(found["SCHEMA_VERSIONS"])
+
+
+def update_self(release):
+    """Take the engine's shim when it is newer than the installed one and still reads every state that one does."""
+    me = Path(__file__).resolve()
+    theirs = OPT / "engine" / release / "bin/rack"
+    if (OPT / "engine").resolve() in me.parents:
+        return
+    try:
+        directory = os.open(me.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            # Another rack, or an engine's update_shim(), may have replaced this file since it was loaded. Every writer
+            # holds this lock on the directory from reading what is installed to replacing it.
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            version, schemas = constants(theirs)
+            installed, readable = constants(me)
+            if version <= installed or not schemas >= readable:
+                return
+            temp = me.with_name(f".{me.name}.{os.getpid()}")
+            try:
+                with open(temp, "wb") as file:
+                    file.write(theirs.read_bytes())
+                    file.flush()
+                    os.fchmod(file.fileno(), 0o755)
+                    os.fsync(file.fileno())
+                os.replace(temp, me)
+                os.fsync(directory)
+            finally:
+                temp.unlink(missing_ok=True)
+        finally:
+            os.close(directory)
+    except (OSError, ValueError, KeyError, SyntaxError, TypeError) as error:
+        print(f"rack: warning: {me} was not updated from engine {release}: {error}", file=sys.stderr)
+
+
+def main(args):
+    verb = args[0] if args and not args[0].startswith("-") else None
+    if verb is None or "-h" in args or "--help" in args:
+        run(command_for(newest_engine(), args or ["--help"]))
+    app, instance = option(args, "--app"), option(args, "--instance")
+    for name, value in (("--app", app), ("--instance", instance)):
+        if value == "":  # most likely an unset variable, which must not stand for the only or the default instance
+            fail(f"{name} is empty: name one, or leave {name} out")
+    known = sorted(path.parent for path in (OPT / "apps").glob("*/*/state.json"))
+    if verb == "status":
+        chosen = [path for path in known if app in (None, path.parent.name) and instance in (None, path.name)]
+        if (app or instance) and not chosen:
+            fail(f"no app instance {app or '*'}/{instance or '*'}")
+        codes = [subprocess.run(command_for(engine_of(path.parent.name, path.name), with_names(args, path))).returncode
+                 for path in chosen]
+        if not chosen and "--json" not in args:
+            print("rack: no app is installed")
+        sys.exit(max(codes, default=0))
+    if app is None and verb not in ("restore", "prepare"):  # a bundle names its own app: the engine reads it
+        matching = [path for path in known if instance in (None, path.name)]
+        if len(matching) > 1:
+            fail("name one with --app and --instance: "
+                 + ", ".join(f"{path.parent.name}/{path.name}" for path in matching))
+        if matching:
+            app, instance = matching[0].parent.name, matching[0].name
+            args = with_names(args, matching[0])
+    release = engine_of(app, "default" if instance is None else instance) if app else None
+    if release is None:
+        if verb not in ("install", "restore", "prepare"):
+            fail(f"no app instance {app or '*'}/{instance or 'default'}")
+        release = newest_engine()
+    if verb in ("install", "update", "restore") and "--check" not in args:
+        update_self(release)
+    run(command_for(release, args))
+
+
+def with_names(args, path):
+    """The arguments with the instance they turned out to be about."""
+    extra = [] if option(args, "--app") else ["--app", path.parent.name]
+    return [*args, *extra, *([] if option(args, "--instance") else ["--instance", path.name])]
+
+
+def run(command):
+    sys.stdout.flush()
+    os.execv(command[0], command)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

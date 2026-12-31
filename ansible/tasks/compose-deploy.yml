@@ -1,0 +1,21 @@
+# Render the role's Compose file and bring the project to labrack_state (present or stopped) with the restart policy
+# labrack_restart. A role's tasks/docker.yml includes this after writing whatever its template refers to.
+- name: Create the data volumes
+  ansible.builtin.file:
+    path: "{{ labrack_dir }}/data/{{ item }}"
+    state: directory
+  loop: "{{ labrack_volumes | list }}"
+
+- name: Render the Compose file
+  ansible.builtin.template:
+    src: "{{ labrack_role }}/templates/docker-compose.yml.j2"
+    dest: "{{ labrack_dir }}/docker-compose.yml"
+    mode: "0600"
+
+- name: "Bring the containers to state {{ labrack_state }}"
+  community.docker.docker_compose_v2:
+    project_src: "{{ labrack_dir }}"
+    project_name: "{{ labrack_project }}"
+    files: [docker-compose.yml]
+    state: "{{ labrack_state }}"
+    remove_orphans: true

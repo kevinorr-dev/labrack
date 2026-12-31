@@ -1,0 +1,24 @@
+# Docker, Compose and zstd from Debian, unless the guest has them.
+- name: Look for Docker Compose and zstd
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - docker compose version
+    - zstd --version
+  register: labrack_programs
+  changed_when: false
+  failed_when: false
+
+- name: Install Docker, Compose and zstd
+  ansible.builtin.apt:
+    name: [ca-certificates, docker.io, docker-cli, docker-compose, zstd]
+    install_recommends: false
+    update_cache: true
+  when: labrack_programs.results | rejectattr('rc', 'equalto', 0) | list | length > 0
+
+- name: Wait for Docker
+  ansible.builtin.command: docker info
+  register: labrack_docker
+  changed_when: false
+  until: labrack_docker.rc == 0
+  retries: 15
+  delay: 2

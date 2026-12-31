@@ -1,0 +1,18 @@
+# The app answers its health check, and every port it publishes accepts connections.
+- name: Wait for the app's health check
+  ansible.builtin.uri:
+    url: "{{ labrack_health.url }}"
+    use_proxy: false
+    validate_certs: false
+    timeout: 5
+  register: labrack_answer
+  until: labrack_answer.status == 200
+  retries: "{{ labrack_health.timeout }}"
+  delay: 1
+
+- name: Wait for the app's ports
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ item.value }}"
+    timeout: "{{ labrack_health.timeout }}"
+  loop: "{{ labrack_ports | dict2items }}"
