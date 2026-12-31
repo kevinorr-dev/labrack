@@ -235,6 +235,48 @@ class Backup(harness.GuestCase):
         self.ok(self.guest.rack("recover"))
         self.assertEqual((self.guest.containers(), self.guest.dir().exists()), ({}, False))
 
+    def test_a_command_right_after_an_interrupted_purge(self):
+        """It finishes the purge, and then goes on with an instance that isn't there."""
+        self.ready()
+        bundle = self.guest.root / "mine.tar.zst"
+        self.ok(self.guest.rack("backup", "--output", bundle))
+        engine = self.engine()
+        self.guest.publish("v2.0.0", "v1.0.0")
+
+        def cut_off():
+            inst = engine.Instance("mailpit", "default")
+            inst.begin("remove", "applying", purge=True)
+            inst.play("remove", "remove", labrack_project=inst.project, labrack_dir=str(inst.dir))
+            inst.stage("purging")
+            engine.shutil.rmtree(inst.dir / "data")
+            inst.mark(owner={})  # its process is gone
+        cut_off()
+        self.assertIn("removed, with its data", self.ok(self.guest.rack("restore", bundle)))
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+        cut_off()
+        done = self.fails(self.guest.rack("backup"), "no app instance mailpit/default")
+        self.assertIn("removed, with its data", done.stdout)
+        self.assertFalse(self.guest.dir().exists())
+        self.ok(self.guest.rack("restore", bundle))
+        cut_off()
+        self.fails(self.guest.rack("update", "--app-only"), "mailpit/default is not installed")
+        self.assertFalse(self.guest.dir().exists())
+        self.ok(self.guest.rack("restore", bundle))
+        cut_off()
+        self.assertIn("removed, with its data", self.ok(self.guest.rack("remove", "--purge-data")))
+        self.assertFalse(self.guest.dir().exists())
+        self.ok(self.guest.rack("restore", bundle))
+        cut_off()
+        # The purge took settings.yml too, so the new instance has the default ports: make those free ones.
+        manifest = self.guest.engine / "ansible/roles/email-testing/mailpit/apps/mailpit.yml"
+        manifest.write_text(manifest.read_text().replace(
+            "default: 8025", f"default: {self.guest.ports['default']['http_port']}").replace(
+            "default: 1025", f"default: {self.guest.ports['default']['smtp_port']}"))
+        self.assertIn("installed v2.0.0", self.ok(self.guest.rack("install", "--app", "mailpit")))
+        self.serves("v2.0.0")
+        self.settled("v2.0.0")
+
 
 if __name__ == "__main__":
     harness.main()

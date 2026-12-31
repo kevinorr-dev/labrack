@@ -173,6 +173,7 @@ class Instance:
             for directory in (self.dir, self.dir.parent):
                 with contextlib.suppress(OSError):
                     directory.rmdir()
+        self.state = self.known = None
 
     def clean(self):
         """Remove what operations worked with. It comes after the end of one, so a problem here can't fail it."""
@@ -347,7 +348,6 @@ def abandon(inst):
         containers.start(down)
     if operation["created_instance"]:
         inst.delete()
-        inst.state = None
         return f"{operation['kind']} abandoned, nothing was changed"
     inst.give_up()
     return f"{operation['kind']} abandoned; {current(inst)}"
@@ -711,6 +711,8 @@ def backup(inst, args):
             raise Failure(f"{inst.label}: {inst.operation['kind']} is not finished")
     else:
         settle(inst)
+        if inst.state is None:
+            raise Failure(f"no app instance {inst.label}")
     manifest, _ = manifests.load(ENGINE, inst.app)
     external = manifests.mounts(manifest, manifests.settings(manifest, inst.dir / "settings.yml"))
     if not inst.data.is_dir():
@@ -846,6 +848,8 @@ def map_paths(manifest, file, pairs):
 
 def remove(inst, args):
     settle(inst, allow_failed=True)
+    if inst.state is None:
+        return  # what it recovered was the removal itself
     inst.begin("remove", "applying", purge=args.purge_data)
     try:
         done = finish_remove(inst)
