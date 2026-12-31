@@ -355,7 +355,8 @@ def abandon(inst):
 
 def current(inst):
     if inst.operation:
-        return f"the {inst.operation['kind']} whose recovery failed before still has to be recovered: run `rack recover`"
+        return (f"the {inst.operation['kind']} whose recovery failed before still has to be recovered: "
+                "run `rack recover`")
     if inst.state.get("app_version") and inst.state.get("status") == "installed":
         return f"the app is on {described(inst.state['app_version'], inst.state['artifacts'])}"
     return "the app is not installed"

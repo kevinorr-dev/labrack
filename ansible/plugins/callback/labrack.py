@@ -31,7 +31,7 @@ DOCUMENTATION = """
 
 
 def is_hidden(task, templar):
-    """Whether a task has no_log. One that can't tell yet, such as when it depends on the loop's item, counts as such."""
+    """Whether a task has no_log. One that can't tell yet, as when it depends on the loop's item, counts as such."""
     try:
         return task.no_log if task.finalized else task.post_validate_attribute("no_log", templar=templar)
     except Exception:

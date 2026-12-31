@@ -2,6 +2,7 @@
 """`rack restore`: into a fresh guest, over existing data, from a bundle that can't be trusted, and when it fails."""
 import json
 import os
+import re
 import signal
 from pathlib import Path
 
@@ -163,7 +164,7 @@ class Restore(harness.GuestCase):
             calls = len(self.guest.calls())
             run = self.guest.start("restore", str(bundle))
             self.wait_for(lambda calls=calls, match=match, stage=stage: self.guest.operation().get("stage") == stage
-                          and harness.re.search(match, self.guest.calls()[calls:], harness.re.M), "the restore to hang")
+                          and re.search(match, self.guest.calls()[calls:], re.M), "the restore to hang")
             os.kill(run.pid, signal.SIGKILL)
             run.wait()
             self.guest.set("faults", [])

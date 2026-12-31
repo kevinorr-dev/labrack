@@ -4,7 +4,8 @@ import re
 
 NUMBER = r"(?:0|[1-9][0-9]*)"  # SemVer refuses a leading zero, and \d would take other scripts' digits
 PRE = rf"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-SEMVER = re.compile(rf"v?({NUMBER}\.{NUMBER}\.{NUMBER})(?:-({PRE}(?:\.{PRE})*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
+SEMVER = re.compile(rf"v?({NUMBER}\.{NUMBER}\.{NUMBER})(?:-({PRE}(?:\.{PRE})*))?"
+                    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 
 
 def semver(text):
