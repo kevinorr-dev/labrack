@@ -28,6 +28,56 @@ LEAKS = """
   ansible.builtin.command:
     argv: [sh, -c, 'echo "$1" >&2; exit 3', sh, "{{ leak }}"]
 """
+LOOPS = """
+- hosts: localhost
+  vars:
+    read: "cat INPUTS/"
+    hide: true
+  tasks:
+    - ansible.builtin.debug: {msg: "{{ item }}"}
+      loop: ["{{ lookup('pipe', read ~ 'item') }}", "{{ lookup('pipe', read ~ 'short') }}", <number>]
+      no_log: true
+    - ansible.builtin.debug: {msg: "{{ item }}"}
+      with_items: [<with>]
+      no_log: true
+    - ansible.builtin.debug: {msg: "{{ it.a }} {{ it.b[0].c }}"}
+      loop: [{a: <field>, b: [{c: <nested>}]}]
+      loop_control: {loop_var: it}
+      no_log: true
+    - ansible.builtin.command: "true"
+      environment: {TOKEN: <env>}
+      no_log: true
+    - no_log: true
+      block:
+        - ansible.builtin.debug: {msg: <block>}
+    - ansible.builtin.debug: {msg: "{{ item }}"}
+      loop: [<maybe>]
+      no_log: "{{ hide }}"
+    - ansible.builtin.debug: {msg: "x"}
+      loop: [<skipped>]
+      when: item == 'nothing'
+      no_log: true
+    - ansible.builtin.include_tasks: INPUTS/nothing.yml
+      loop: [<included>]
+      no_log: true
+    - ansible.builtin.debug: {msg: <literal>}
+      no_log: true
+    - ansible.builtin.copy: {content: "{{ lookup('pipe', 'od -An -N8 -tx8 /dev/urandom') }}", dest: INPUTS/once}
+      no_log: true
+    - ansible.builtin.shell: {cmd: "echo {{ item }} > INPUTS/once-in-a-loop"}
+      loop: ["{{ lookup('pipe', 'od -An -N8 -tx8 /dev/urandom') }}"]
+      no_log: true
+    - ansible.builtin.debug: {msg: "{{ item }}"}
+      loop: [plain words stay]
+      no_log: "{{ not hide }}"
+    - name: Print them later
+      ansible.builtin.command: "tail -n +1 INPUTS/item INPUTS/short INPUTS/number INPUTS/with INPUTS/field INPUTS/nested
+        INPUTS/env INPUTS/block INPUTS/maybe INPUTS/skipped INPUTS/included INPUTS/literal INPUTS/once
+        INPUTS/once-in-a-loop"
+    - ansible.builtin.debug: {msg: "again {{ lookup('pipe', read ~ item) }}"}
+      loop: [item, short, number, with, field, nested, env, block, maybe, skipped, included, literal, once,
+             once-in-a-loop]
+"""
 
 
 def forms(value):
@@ -77,10 +127,10 @@ class Masking(harness.GuestCase):
         self.hides(text + "".join(path.read_text() for path in logs), harness.PASSWORD, "other:pass-word-2")
         self.assertEqual({path.stat().st_mode & 0o777 for path in logs}, {0o600})
 
-    def playbook(self, *options):
+    def playbook(self, *options, text=None):
         """Run a leaking playbook through ansible.cfg as a person would, without rack."""
         book, log = self.guest.engine / "ansible/playbooks/leak.yml", self.guest.root / "run.log"
-        book.write_text("- hosts: localhost\n  tasks:\n    - ansible.builtin.command: "
+        book.write_text(text or "- hosts: localhost\n  tasks:\n    - ansible.builtin.command: "
                         f"cat {self.guest.dir() / 'secrets.yml'}\n")
         done = subprocess.run(
             [harness.PYTHON, "-m", "ansible", "playbook", *options, book], capture_output=True, text=True,
@@ -95,6 +145,32 @@ class Masking(harness.GuestCase):
             self.assertEqual(done.returncode, 0, text)
             self.assertIn("$REDACTED$", text)
             self.hides(text, harness.PASSWORD)
+
+    def test_every_input_of_a_no_log_task(self):
+        """Each input as the task got it. Later tasks print what those were, from files the test wrote or they did."""
+        inputs = self.guest.root / "inputs"
+        inputs.mkdir()
+        values = {"item": "loop-token-4711", "short": "q7Z", "number": 90210, "with": "with-token-1", "field": "Xy9",
+                  "nested": "nested-token-5", "env": "env-token-6", "block": "block-token-7", "maybe": "maybe-token-8",
+                  "skipped": "skipped-token-9", "included": "included-token-10", "literal": "k3W"}
+        for name, value in values.items():
+            (inputs / name).write_text(str(value))
+        (inputs / "nothing.yml").write_text("- ansible.builtin.meta: noop\n")
+        text = LOOPS.replace("INPUTS", str(inputs))
+        for name, value in values.items():
+            text = text.replace(f"<{name}>", str(value))
+        done, _ = self.playbook("-v", text=text)
+        log = (self.guest.root / "run.log").read_text()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        once = [(inputs / name).read_text().strip() for name in ("once", "once-in-a-loop")]
+        self.assertTrue(all(once))
+        for output in (done.stdout, log):
+            self.assertIn("plain words stay", output)
+            later = output.partition("Print them later")[2]
+            self.assertGreaterEqual(later.count("$REDACTED$"), len(values) + len(once))
+            for name, value in [*values.items(), *enumerate(once)]:
+                with self.subTest(name):
+                    self.assertNotIn(str(value), output)
 
     def test_secrets_that_cannot_be_read_stop_the_run(self):
         self.guest.settings(secrets={})

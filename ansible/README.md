@@ -70,6 +70,10 @@ template.
 
 Secrets are not among them: a role reads `secrets.yml` itself, in a task with `no_log`.
 
+The callback masks every value in `secrets.yml`, and every argument, environment value and loop item of a task with
+`no_log`, in all later output too. It masks whole values, however short. So give a secret that is in no `secrets.yml` an
+argument of its own, not a place in a longer command line, and keep ordinary values out of tasks with `no_log`.
+
 ## Compatibility between releases
 
 An update is run by the installed engine with the new engine's playbooks. `contract` in `engine.json` numbers what they
