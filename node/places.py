@@ -3,7 +3,7 @@ import json
 import shutil
 import tempfile
 
-from . import Elsewhere, Failure, jobs
+from . import Elsewhere, Failure, jobs, settings
 
 ELSEWHERE = 75  # the exit code of a job that belongs to another node; its result says to which
 RESULT = "result.json"
@@ -70,10 +70,11 @@ CALLERS = ("command", "app", "pve_host", "archive", "ref", "sha256", "channel", 
 
 
 def words(args):
-    """The command line for a job: these arguments without what only the caller needs."""
+    """The command line for a job: these arguments without what only the caller needs, or this command has no flag for."""
+    without = CALLERS if args.command == "up" else CALLERS + settings.NEW_GUEST
     found = [args.command, *([args.app] if args.app else [])]
     for name, value in sorted(vars(args).items()):
-        if name in CALLERS or value is None or value is False:
+        if name in without or value is None or value is False:
             continue
         found.append(f"--{name.replace('_', '-')}" + ("" if value is True else f"={value}"))
     return found

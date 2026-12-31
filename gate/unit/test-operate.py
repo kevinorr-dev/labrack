@@ -27,6 +27,13 @@ class Operate(Case):
         """Something started that nobody watches."""
         worker.start(self.pve, 100, [*words, "--app", "mailpit", "--instance", "default"], {})
 
+    def test_settings_for_a_new_guest_are_no_matter_here(self):
+        file = ("LABRACK_NAME=n\nLABRACK_TARGET=docker-lxc\nLABRACK_STORAGE=s\nLABRACK_BRIDGE=vmbr1\nLABRACK_VLAN=5\n"
+                "LABRACK_IP=dhcp\nLABRACK_RESTORE=/no/file\n")
+        for command in (["resume"], ["update"], ["backup", "--output", str(self.dir / "b")], ["remove"]):
+            with self.subTest(command):
+                self.labrack(*command, "--vmid", "100", *HOST, file=file)
+
     # resume
 
     def test_resume_follows_what_runs(self):

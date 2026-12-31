@@ -4,6 +4,7 @@ import re
 
 from . import Failure
 
+NEW_GUEST = ("name", "target", "storage", "bridge", "vlan", "ip", "restore")  # only `up` has these flags
 DEFAULTS = {"target": "docker-lxc", "bridge": "vmbr0", "ip": "dhcp"}
 NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)")

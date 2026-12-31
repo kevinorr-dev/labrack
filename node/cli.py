@@ -42,8 +42,7 @@ def arguments():
         command.add_argument("--yes", action="store_const", const="1", help="answer yes to every question")
         return command
 
-    add("up", "Create a guest and install an app in it.", "name", "target", "storage", "bridge", "vlan", "ip",
-        "restore")
+    add("up", "Create a guest and install an app in it.", *settings.NEW_GUEST)
     add("resume", "Follow what runs in a guest, or recover what was interrupted.")
     command = add("update", "Update an app and its engine. It goes back if the new version doesn't work.")
     command.add_argument("--check", action="store_true", help="show what would change, and change nothing")
