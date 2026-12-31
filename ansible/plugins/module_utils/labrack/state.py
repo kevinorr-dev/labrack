@@ -1,13 +1,15 @@
 """state.json, and who is running the operation it names.
 
 The state file is the only coordination between runs: no lock files. `pending_operation` names the process that owns
-it, so a later run can tell an operation in progress from an interrupted one.
+it, so a later run can tell an operation in progress from an interrupted one. A run that writes it holds locked() just
+for as long as it takes to see that nobody else has, and to write.
 """
 import contextlib
 import fcntl
 import json
 import os
 import signal
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,16 +60,24 @@ def sync_dir(path):
 
 
 def write(path, state):
-    """Replace the file in one step: a reader, or a crash, finds the old state or the new one."""
+    """Replace the file in one step: a reader, or a crash, finds the old state or the new one.
+
+    The temporary file is this writer's alone. One that a crash left behind goes with the next write.
+    """
     path = Path(path)
-    temp = path.with_name(f".{path.name}.tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with open(fd, "w") as file:
-        json.dump(state, file, indent=2)
-        file.write("\n")
-        file.flush()
-        os.fsync(fd)
-    os.rename(temp, path)
+    for left in path.parent.glob(f".{path.name}.*-*.tmp"):
+        if not _started(left.name.split(".")[-2].partition("-")[0]):
+            left.unlink(missing_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+    try:
+        with open(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+            json.dump(state, file, indent=2)
+            file.write("\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.rename(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
     sync_dir(path.parent)
 
 

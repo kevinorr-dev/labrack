@@ -70,15 +70,32 @@ class Instance:
         self.data, self.backups = self.dir / "data", self.dir / "backups"
         self.logs = paths.LOGS / app / name
         self.project = f"labrack-{app}-{name}"
-        self.state = state.read(self.dir / "state.json")
+        # state is what this process goes by, and known is what it last saw in state.json. Only save() changes either,
+        # so they differ only when a write failed after it had reached the disk.
+        self.state = self.known = state.read(self.dir / "state.json")
         self.log = None
 
     @property
     def operation(self):
         return (self.state or {}).get("pending_operation")
 
-    def save(self):
-        state.write(self.dir / "state.json", self.state)
+    def save(self, new):
+        """Replace state.json, unless another rack has changed it since this one last saw it."""
+        with state.locked(paths.APPS):
+            self.check_unchanged()
+            self.write(new)
+
+    def check_unchanged(self):
+        """Under the lock: refuse to go on from a state that is no longer true."""
+        if state.read(self.dir / "state.json") != self.known:
+            raise Failure(f"{self.label}: another rack changed it in the meantime; look at `rack status` and try again")
+
+    def write(self, new):
+        try:
+            state.write(self.dir / "state.json", new)
+        finally:
+            self.known = state.read(self.dir / "state.json")
+        self.state = self.known
 
     def is_installed(self):
         return bool(self.state and self.state.get("app_version") and self.state.get("status") == "installed")
@@ -89,35 +106,53 @@ class Instance:
     # Operations
 
     def begin(self, kind, stage, **fields):
-        """Record a new operation, owned by this process, before it changes anything."""
-        created = not self.dir.exists()
-        if self.state is None:
-            self.dir.mkdir(0o700, parents=True, exist_ok=True)
-            self.state = {"schema_version": state.SCHEMA, "app": self.app, "instance": self.name,
-                          "engine_release": RELEASE}
-        prior = self.state.get("status") or "new"
+        """Claim the instance: record a new operation, owned by this process, before it changes anything."""
+        new = self.state or {"schema_version": state.SCHEMA, "engine_release": RELEASE}
+        prior = new.get("status") or "new"
         if prior == "recovery_failed":
-            prior = "installed" if self.state.get("app_version") else "new"
-        self.state.update(app=self.app, instance=self.name)
-        self.state["pending_operation"] = {
+            prior = "installed" if new.get("app_version") else "new"
+        operation = {
             "id": secrets.token_hex(8), "kind": kind, "stage": stage, "started_at": state.now(), "owner": state.owner(),
-            "prior_status": prior, "created_instance": created, **fields}
-        self.save()
-        mine = self.operation["id"]
-        if (state.read(self.dir / "state.json").get("pending_operation") or {}).get("id") != mine:
-            raise Failure(f"{self.label}: another rack started an operation at the same moment")
+            "prior_status": prior, **fields}
+        paths.APPS.mkdir(parents=True, exist_ok=True)
+        with state.locked(paths.APPS):
+            self.check_unchanged()
+            operation["created_instance"] = not self.dir.exists()
+            self.dir.mkdir(0o700, parents=True, exist_ok=True)
+            try:
+                self.write({**new, "app": self.app, "instance": self.name, "pending_operation": operation})
+            except BaseException:
+                if operation["created_instance"] and not self.known:
+                    place.remove(self.dir)
+                raise
+
+    def mark(self, status=None, **fields):
+        """Change what the operation says about itself."""
+        self.save({**self.state, **({"status": status} if status else {}),
+                   "pending_operation": {**self.operation, **fields}})
 
     def stage(self, name, **fields):
-        self.operation.update(stage=name, **fields)
-        self.save()
+        self.mark(stage=name, **fields)
         say(f"{self.label}: {self.operation['kind']}: {name}")
 
     def finish(self, **fields):
         """End the operation: its results and the end of pending_operation reach the disk together."""
-        self.state.update(fields)
-        self.state.pop("pending_operation", None)
-        self.save()
+        new = {**self.state, **fields}
+        new.pop("pending_operation", None)
+        self.save(new)
         self.clean()
+
+    def delete(self):
+        """Delete the instance, state.json last, so that a deletion that is cut off can be finished."""
+        for path in self.dir.iterdir():
+            if path.name != "state.json":
+                place.remove(path)
+        with state.locked(paths.APPS):
+            self.check_unchanged()
+            (self.dir / "state.json").unlink()
+            for directory in (self.dir, self.dir.parent):
+                with contextlib.suppress(OSError):
+                    directory.rmdir()
 
     def clean(self):
         for path in self.dir.iterdir():
@@ -235,10 +270,9 @@ def recover(inst, interrupted=False):
     Returns what was done. Every step can be repeated, so recovery can itself be interrupted.
     """
     with uninterrupted():
+        inst.mark(owner=state.owner())  # claims it, so that only one rack gets to end the orphans and undo things
         operation = inst.operation
         state.kill_orphans(operation["id"])
-        operation["owner"] = state.owner()
-        inst.save()
         kind, stage = operation["kind"], operation["stage"]
         try:
             if kind == "remove":
@@ -251,13 +285,14 @@ def recover(inst, interrupted=False):
                 return abandon(inst)
             return roll_back(inst)
         except Exception as error:
+            operation = inst.operation
+            if not operation:
+                raise
             if operation["stage"] not in ("applying", "verifying", "recovery_failed"):
                 raise RecoveryFailed(f"{inst.label}: recovery is not finished: {error}. "
                                      "Run `rack recover` to try again") from error
-            operation["error"] = str(error)
-            operation["failed_stage"] = operation.get("failed_stage") or operation["stage"]
-            operation["stage"] = inst.state["status"] = "recovery_failed"
-            inst.save()
+            inst.mark(status="recovery_failed", stage="recovery_failed", error=str(error),
+                      failed_stage=operation.get("failed_stage") or operation["stage"])
             try:
                 containers.stop(inst.project)
                 stopped = "the app is stopped"
@@ -277,7 +312,7 @@ def abandon(inst):
     if down:
         containers.start(down)
     if operation["created_instance"]:
-        place.remove(inst.dir)
+        inst.delete()
         inst.state = None
         return f"{operation['kind']} abandoned, nothing was changed"
     inst.finish(status=operation["prior_status"])
@@ -487,8 +522,7 @@ def automatic_backup(inst, kind):
     containers.stop(inst.project)
     made = write_bundle(inst, kind, live=False)
     publish_bundle(inst, final)
-    inst.operation.update(backup={"path": str(final), "sha256": made["sha256"]}, backup_verified=True)
-    inst.save()
+    inst.mark(backup={"path": str(final), "sha256": made["sha256"]}, backup_verified=True)
     say(f"{inst.label}: verified backup {final}")
 
 
@@ -571,8 +605,7 @@ def update(inst, args):
             say(f"{inst.label}: up to date")
             return
         engine = ENGINE
-        inst.operation["target"] = target
-        inst.save()
+        inst.mark(target=target)
         if target["engine_release"] != RELEASE:
             engine = engines.install(found["engine"], inst.operation["id"])
         variables = inst.variables(engine, target["app_version"], target["artifacts"])
@@ -790,11 +823,7 @@ def finish_remove(inst):
         return f"removed; its data and backups are still in {inst.dir}"
     if operation["stage"] != "purging":
         inst.stage("purging")
-    for path in sorted(inst.dir.iterdir(), key=lambda path: path.name == "state.json"):
-        place.remove(path)  # state.json last, so that an interrupted purge can be finished
-    inst.dir.rmdir()
-    with contextlib.suppress(OSError):
-        inst.dir.parent.rmdir()
+    inst.delete()
     return "removed, with its data and backups"
 
 

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -35,7 +36,8 @@ class State(unittest.TestCase):
             real["rename"](old, new)
         with unittest.mock.patch.multiple(os, fsync=fsync, rename=rename):
             state.write(self.path, {"schema_version": 1, "n": 2})
-        self.assertEqual(steps, [("fsync", ".state.json.tmp", 1), ("rename", "state.json", 1),
+        self.assertRegex(steps[0][1], rf"^\.state\.json\.{os.getpid()}-\d+\.tmp$")
+        self.assertEqual(steps, [("fsync", steps[0][1], 1), ("rename", "state.json", 1),
                                  ("fsync", self.path.parent.name, 2)])
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
@@ -46,6 +48,50 @@ class State(unittest.TestCase):
                 state.write(self.path, {"schema_version": 1, "n": 2})
             self.assertEqual(state.read(self.path)["n"], 1)
         state.write(self.path, {"schema_version": 1, "n": 3})  # what the crash left is not in the way
+        self.assertEqual([path.name for path in self.path.parent.iterdir()], ["state.json"])
+
+    def test_what_a_killed_writer_left_goes_and_another_ones_file_stays(self):
+        ended = subprocess.Popen(["true"])
+        ended.wait()
+        for pid in (ended.pid, os.getppid()):
+            (self.path.parent / f".state.json.{pid}-1.tmp").write_text("half")
+        state.write(self.path, {"schema_version": 1, "n": 2})
+        self.assertEqual(sorted(path.name for path in self.path.parent.iterdir()),
+                         [f".state.json.{os.getppid()}-1.tmp", "state.json"])
+
+    def test_writers_do_not_share_a_temporary_file(self):
+        """One writer stops between writing its file and renaming it, and another writes all of its own meanwhile."""
+        fsync, inside = os.fsync, []
+
+        def slow(fd):
+            fsync(fd)
+            if not inside:
+                inside.append(True)
+                other = threading.Thread(target=state.write, args=(self.path, {"schema_version": 1, "n": "x" * 9999}))
+                other.start()
+                other.join()
+                self.assertEqual(len(state.read(self.path)["n"]), 9999)
+        with unittest.mock.patch.object(os, "fsync", slow):
+            state.write(self.path, {"schema_version": 1, "n": 2})
+        self.assertEqual(state.read(self.path)["n"], 2)
+
+    def test_a_lock_is_one_process_s_and_leaves_no_file(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1])\nfrom labrack import state\n"
+                "with state.locked(sys.argv[2]):\n    print('in', flush=True); sys.stdin.read()")
+        child = subprocess.Popen([sys.executable, "-B", "-c", code, sys.path[0], self.path.parent],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.communicate)
+        self.addCleanup(child.kill)
+        child.stdout.readline()
+        entered = threading.Event()
+
+        def enter():
+            with state.locked(self.path.parent):
+                entered.set()
+        threading.Thread(target=enter, daemon=True).start()
+        self.assertFalse(entered.wait(0.3))
+        child.kill()
+        self.assertTrue(entered.wait(5), "a killed process kept its lock")
         self.assertEqual([path.name for path in self.path.parent.iterdir()], ["state.json"])
 
     def test_only_a_missing_file_is_no_state(self):

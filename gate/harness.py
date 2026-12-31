@@ -9,6 +9,8 @@ suite's tests in parallel, each in a process of its own.
 import base64
 import contextlib
 import hashlib
+import importlib.machinery
+import importlib.util
 import io
 import json
 import os
@@ -339,6 +341,23 @@ class GuestCase(unittest.TestCase):
         self.addCleanup(self.upstream.close)
         self.guest = Guest(self.upstream)
         self.addCleanup(self.guest.close)
+
+    def engine(self):
+        """The installed rack-engine as a module, for a test that acts between two of its steps."""
+        for name in [name for name in sys.modules if name.partition(".")[0] == "labrack"]:
+            del sys.modules[name]
+        self.enterContext(unittest.mock.patch.dict(os.environ, self.guest.env))
+        self.addCleanup(os.umask, os.umask(0o077))
+        path = str(self.guest.engine / "bin/rack-engine")
+        spec = importlib.util.spec_from_loader("rack_engine", importlib.machinery.SourceFileLoader("rack_engine", path))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def command(self, engine, *args, inst=None):
+        """Run a command of that module in this process, as main() does after it has found the instance."""
+        args = engine.arguments().parse_args([str(arg) for arg in args])
+        return args.run(inst or engine.Instance("mailpit", "default"), args)
 
     def ok(self, done):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
