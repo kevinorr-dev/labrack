@@ -116,11 +116,16 @@ class Release(unittest.TestCase):
 
     def test_the_apps_of_a_release(self):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        manifest = work / "ansible/roles/a/b/apps/mailpit.yml"
+        source = work / "source"
+        manifest = source / "ansible/roles/a/b/apps/mailpit.yml"
         manifest.parent.mkdir(parents=True)
         manifest.write_text("")
+        manifest.with_name("example.txt").write_text("")
         for words in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit",
-                                                   "-qm", "x"], ["tag", TAG]):
-            subprocess.run(["git", "-C", work, *words], check=True)
-        self.assertEqual(generate.released(work, TAG), {"mailpit"})
-        self.assertRaises(subprocess.CalledProcessError, generate.released, work, "v9.9.9")
+                                                   "-qm", "x"]):
+            subprocess.run(["git", "-C", source, *words], check=True)
+        checkout = work / "checkout"
+        subprocess.run(["git", "clone", "-q", "--no-tags", "--depth=1", source.as_uri(), checkout], check=True)
+        subprocess.run(["git", "-C", source, "tag", TAG], check=True)
+        self.assertEqual(generate.released(checkout, TAG), {"mailpit"})
+        self.assertRaises(subprocess.CalledProcessError, generate.released, checkout, "v9.9.9")

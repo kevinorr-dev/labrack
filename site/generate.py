@@ -20,6 +20,7 @@ from labrack import Failure, manifest  # noqa: E402
 from release import github, tags  # noqa: E402
 
 CHANNELS = ("stable", "rc")
+MANIFESTS = "ansible/roles/*/*/apps/*.yml"
 PAGE = """<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -42,7 +43,7 @@ pre {{ background: #8882; padding: .75rem; white-space: pre-wrap; overflow-wrap:
 def apps(root):
     """Each app of a checkout, by ID."""
     found = []
-    for path in sorted(root.glob("ansible/roles/*/*/apps/*.yml"), key=lambda path: path.stem):
+    for path in sorted(root.glob(MANIFESTS), key=lambda path: path.stem):
         data, role = manifest.load(root, path.stem)
         found.append({"id": path.stem, "name": data["name"], "summary": data["summary"], "homepage": data["homepage"],
                       "category": role.parent.name,
@@ -53,9 +54,16 @@ def apps(root):
 
 def released(root, tag):
     """The IDs of the apps that the release of a tag has."""
-    listed = subprocess.run(["git", "-C", root, "ls-tree", "-r", "--name-only", "-z", f"refs/tags/{tag}", "--",
+    ref = f"refs/tags/{tag}"
+    git = ["git", "-C", root]
+    found = subprocess.run([*git, "show-ref", "--verify", "--quiet", ref])
+    if found.returncode == 1:  # a release may have been published after checkout
+        subprocess.run([*git, "fetch", "--no-tags", "--depth=1", "origin", f"{ref}:{ref}"], check=True)
+    else:
+        found.check_returncode()
+    listed = subprocess.run([*git, "ls-tree", "-r", "--name-only", "-z", ref, "--",
                              "ansible/roles"], capture_output=True, text=True, check=True).stdout
-    return {Path(name).stem for name in listed.split("\0") if Path(name).parent.name == "apps"}
+    return {path.stem for name in listed.split("\0") if (path := Path(name)).full_match(MANIFESTS)}
 
 
 def command(repository, tag, app):
