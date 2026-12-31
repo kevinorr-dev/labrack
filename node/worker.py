@@ -29,8 +29,9 @@ while :; do
   [ "$id" = "$2" ] || exit 0
   sleep 0.5
 done"""
-# systemd replaces $$ by $. A shell has to do this, because systemd gives the outcome only in the environment.
-RECORD = """/bin/sh -c 'umask 077; echo "$$INVOCATION_ID $$EXIT_CODE $$EXIT_STATUS {what}" > {file}.new; """ \
+# systemd gives the outcome only in the environment. It leaves a $ inside a longer word to the shell. As $$ it would
+# reach the shell as $$, its PID, once `systemctl daemon-reload` has run meanwhile, as an installation of Docker does.
+RECORD = """/bin/sh -c 'umask 077; echo "$INVOCATION_ID $EXIT_CODE $EXIT_STATUS {what}" > {file}.new; """ \
          """mv {file}.new {file}'"""
 
 

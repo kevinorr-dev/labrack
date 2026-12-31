@@ -191,7 +191,10 @@ class Proxmox:
             if guest.unit and guest.unit["runs"]:
                 return 1, b"Unit labrack-rack.service was already loaded or has a fragment file."
             words = command[command.index(worker.RACK) + 1:]
-            guest.unit = {"id": f"{next(guest.number):032x}", "words": words, "runs": True}
+            record = next(word for word in command if "ExecStopPost" in word)
+            guest.unit = {"id": f"{next(guest.number):032x}", "words": words, "runs": True,
+                          # Installing Docker reloads systemd, which then writes a $$ of a transient unit as $$$$.
+                          "records": "$$" not in record or words[0] not in ("install", "restore")}
         elif command[:3] == ["sh", "-c", worker.STATE]:
             unit = guest.unit or {"id": "", "words": [], "runs": False}
             return 0, (f"SubState={'running' if unit['runs'] else 'dead'}\nInvocationID={unit['id']}\n"
@@ -228,5 +231,5 @@ class Proxmox:
             code = guest.rack(unit["words"])
             unit["runs"] = False
             write(f"rack: {unit['words'][0]} ended\n")
-            if code is not None:
+            if code is not None and unit["records"]:
                 guest.files[worker.OUTCOME] = f"{unit['id']} exited {code} rack {' '.join(unit['words'])}"
