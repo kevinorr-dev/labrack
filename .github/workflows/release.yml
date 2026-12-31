@@ -1,0 +1,55 @@
+# Publishes a tested commit as a production release, then deploys the catalog site. Start it on main:
+#   gh workflow run release.yml --ref main -f version=vX.Y.Z -f ref=<commit or release candidate tag>
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of the release, such as v0.1.0
+        required: true
+        type: string
+      ref:
+        description: Tested commit (whole ID) or release candidate tag
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: labrack-release
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: tested
+        run: |
+          ref=$(python3 release/publish.py tested-ref --ref "$REF")
+          printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+        env:
+          REF: ${{ inputs.ref }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.tested.outputs.ref }}
+          path: tested
+          persist-credentials: false
+      - run: python3 release/publish.py production --version "$VERSION" --ref "$REF" --tree tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REF: ${{ inputs.ref }}
+
+  site:
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/site.yml
