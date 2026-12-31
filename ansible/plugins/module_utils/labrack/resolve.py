@@ -64,7 +64,7 @@ def github_release(repository):
     """
     source = f"GitHub releases of {repository}"
     url = f"{GITHUB_API}/repos/{repository}/releases?per_page=100"
-    found = {}
+    found, tags = {}, {}  # the listings of each tag, and the tag of each release ID
     for page, releases in _pages(url, _github_get):
         if not isinstance(releases, list):
             raise Failure(f"{page}: expected a list of releases")
@@ -78,6 +78,12 @@ def github_release(repository):
             listings.append(release)
             if any(listings[0].get(key) != release.get(key) for key in ("id", "prerelease")):
                 raise Failure(f"{source} has conflicting metadata: {release['tag_name']} is listed twice, differently")
+            number = release.get("id")
+            if not isinstance(number, int | str | None):
+                raise Failure(f"{page}: a release's id is {number!r}")
+            if number is not None and tags.setdefault(number, release["tag_name"]) != release["tag_name"]:
+                raise Failure(f"{source} has conflicting metadata: release {number} is listed as {tags[number]} "
+                              f"and as {release['tag_name']}")
     tag, ignored = newest([tag for tag, listings in found.items() if not listings[0]["prerelease"]], source)
     return tag, found[tag], ignored
 
@@ -311,6 +317,10 @@ def _asset(source, listings, name):
         raise Failure(f"{source} has no {name}")
     if not all(given) or any(asset != found[0] for asset in found):
         raise Failure(f"{source} has conflicting metadata: {name} is not the same wherever it is listed")
+    number = found[0]["id"]
+    others = {asset["name"] for release in listings for asset in release["assets"] if asset.get("id") == number} - {name}
+    if number is not None and others:
+        raise Failure(f"{source} has conflicting metadata: asset {number} is listed as {name} and as {others.pop()}")
     return found[0]
 
 

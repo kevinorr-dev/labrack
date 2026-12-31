@@ -99,6 +99,27 @@ class Resolve(harness.unittest.TestCase):
                           Docker_Content_Digest="sha256:" + "0" * 64)
         self.refuses("conflicting metadata", "the registry says")
 
+    def test_a_release_that_changes_its_tag(self):
+        """One release ID with two tags, on two pages or on one, in either order, whatever else is newest."""
+        release, other = {"tag_name": "v2.0.0", "id": 13}, {"tag_name": "v1.0.0", "id": 13}
+        for tag in ("v1.0.0", "v2.0.0", "v3.0.0"):
+            self.upstream.image(tag)
+        for one, two in ((release, other), (release, other | {"prerelease": True}),
+                         (release, {"tag_name": "nightly", "id": 13})):
+            for pages in ([[one], [two]], [[two], [one]], [[one, two]], [[two, one]], [["v3.0.0", one], [two]]):
+                with self.subTest(pages=pages):
+                    self.upstream.releases("axllent/mailpit", *pages)
+                    self.refuses("GitHub releases of axllent/mailpit has conflicting metadata: release 13 is listed as",
+                                 one["tag_name"], two["tag_name"])
+        self.upstream.releases("axllent/mailpit", [release, "v1.0.0"], [release])
+        self.assertEqual(self.app()["app_version"], "v2.0.0")
+        self.upstream.releases("axllent/mailpit", [release], [other | {"draft": True}])  # a draft's tag says nothing
+        self.assertEqual(self.app()["app_version"], "v2.0.0")
+        self.upstream.releases("axllent/mailpit", [release | {"id": None}], [other | {"id": None}])
+        self.assertEqual(self.app()["app_version"], "v2.0.0")
+        self.upstream.releases("axllent/mailpit", [release | {"id": [13]}])
+        self.refuses("a release's id is [13]")
+
     def test_single_platform_image(self):
         self.upstream.releases("axllent/mailpit", ["v1.0.0"])
         config = self.upstream.put("/config", {"os": "linux", "architecture": "arm64"})
@@ -278,6 +299,15 @@ class Resolve(harness.unittest.TestCase):
                     self.upstream.releases(repository, *listed)
                     with self.assertRaisesRegex(Failure, "v0.2.0 of .* has conflicting metadata: .*" + asset["name"]):
                         resolve.engine(repository)
+        for asset in release["assets"]:  # one asset with two names, next to each other or on another page
+            other = asset | {"name": "other"}
+            for listed in ([release | {"assets": [*release["assets"], other]}],
+                           [release | {"assets": [other, *release["assets"]]}]):
+                for pages in ([listed], [[release], listed], [listed, [release]]):
+                    with self.subTest(asset["name"], pages=pages):
+                        self.upstream.releases(repository, *pages)
+                        with self.assertRaisesRegex(Failure, f"asset {asset['id']} is listed as {asset['name']} and"):
+                            resolve.engine(repository)
 
 
 if __name__ == "__main__":
