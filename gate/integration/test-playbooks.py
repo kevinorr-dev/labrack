@@ -30,6 +30,7 @@ class Playbooks(unittest.TestCase):
         cls.library.mkdir()
         (cls.library / "note").write_text("text")
         cls.guest.settings("moved", app="notes", library=str(cls.library))
+        cls.guest.unfinished.touch()
         with ThreadPoolExecutor(os.cpu_count()) as pool:
             installs = [pool.submit(cls.rack, "install", name, app=app) for name, app in (
                 ("refused", "mailpit"), ("updated", "mailpit"), ("undone", "mailpit"), ("moved", "notes"))]
@@ -87,6 +88,7 @@ class Playbooks(unittest.TestCase):
     def test_install(self):
         for name in ("updated", "undone", "moved"):
             self.assertIn("installed v1.0.0", self.ok(f"install {name}"))
+        self.assertFalse(self.guest.unfinished.exists())  # an earlier installation of Docker had been cut off
 
     def test_install_of_an_app_that_does_not_work(self):
         self.fails("install refused", "failed during applying", "Wait for the app's health check",

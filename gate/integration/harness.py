@@ -89,9 +89,18 @@ class Guest:
         self.registry, self.ports = [], {}
         for name in ("broken", "faults", "registry"):
             self.set(name, [])
-        wrapper = self.docker / "bin/docker"
-        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).with_name("docker.py")}" "$@"\n')
-        wrapper.chmod(0o755)
+        self.unfinished = self.docker / "unfinished"  # while it exists, the installation of Docker was cut off
+        for name, script in (
+                ("docker", f'''[ ! -e "{self.unfinished}" ] || [ "$*" = "compose version" ] || exit 1
+exec "{sys.executable}" "{Path(__file__).with_name("docker.py")}" "$@"'''),
+                ("dpkg", f'''case "$*" in
+  --audit) [ ! -e "{self.unfinished}" ] || echo " docker.io  Linux container runtime" ;;
+  "--configure -a") rm -f "{self.unfinished}" ;;
+  *) exit 2 ;;
+esac''')):
+            wrapper = self.docker / "bin" / name
+            wrapper.write_text(f"#!/bin/sh\n{script}\n")
+            wrapper.chmod(0o755)
         (self.root / "tmp").mkdir()
         self.env = {
             "PATH": f"{self.docker / 'bin'}:{os.environ['PATH']}", "HOME": str(self.root / "root"), "LANG": "C.UTF-8",

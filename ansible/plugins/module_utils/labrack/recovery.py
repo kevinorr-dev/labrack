@@ -150,6 +150,7 @@ def undo_install(inst, interrupted):
         inst.finish(status="installed")
         return "correct settings.yml or secrets.yml and run `rack install` again"
     if inst.outside.docker.is_installed():
+        inst.play("install", "packages")  # the installation of Docker itself may have been cut off
         inst.play("remove", "remove", labrack_project=inst.project, labrack_dir=str(inst.dir))
     inst.finish(status=operation["prior_status"])
     return "the app is not installed; its containers were removed"

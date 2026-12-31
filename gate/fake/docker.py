@@ -18,6 +18,7 @@ class Docker:
     def __init__(self, stage=lambda: None):
         """`stage` gives the stage of the operation in progress, for faults that belong to one."""
         self.stage = stage
+        self.works = True  # not while its package is only half installed, though `docker` is there
         self.containers, self.images, self.registry, self.calls = {}, [], [], []
         self.broken = []  # tags whose health check fails, each alone or with a restart policy: "v1.0.0 unless-stopped"
         # What goes wrong: {"match": <regex on a call>, "do": <function that raises>}, optionally with a "stage"
@@ -25,6 +26,8 @@ class Docker:
 
     def called(self, text):
         self.calls.append(text)
+        if not self.works:
+            raise Failure("Cannot connect to the Docker daemon")
         for fault in list(self.faults):
             if re.search(fault["match"], text) and fault.get("stage") in (None, self.stage()):
                 fault["do"](f"forced failure of: {text}")

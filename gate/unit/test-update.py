@@ -175,6 +175,26 @@ class Update(guest.GuestCase):
         self.ok(self.guest.rack("install"))
         self.serves("v1.0.0")
 
+    def test_a_first_install_cut_off_while_docker_was_installed(self):
+        for how in (kill, terminate):
+            with self.subTest(how.__name__):
+                self.start_over()
+                self.guest.publish("v1.0.0")
+                self.guest.settings()
+
+                def cut_off():
+                    self.docker.works = False
+                    how()
+                self.guest.ansible.before["deploy"] = cut_off
+                if how is kill:
+                    self.killed("install", "--app", "mailpit")
+                    self.assertIn("its containers were removed", self.ok(self.guest.rack("recover")))
+                else:
+                    self.fails(self.guest.rack("install", "--app", "mailpit"), "its containers were removed")
+                    self.guest.ansible.before = {}
+                self.ok(self.guest.rack("install"))
+                self.serves("v1.0.0")
+
     def test_an_install_makes_staged_files_private(self):
         """Whoever staged them, and again when an installed app is installed again."""
         self.guest.publish("v1.0.0")
