@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -16,6 +17,10 @@ CONTAINER = "labrack-mailpit-default-mailpit-1"
 
 def no_links(*_, **__):
     raise PermissionError(errno.EPERM, "forced: no hard links on this filesystem")
+
+
+class Killed(BaseException):
+    """Ends rack as a kill would: nothing in it tidies up."""
 
 
 class Backup(harness.GuestCase):
@@ -109,9 +114,6 @@ class Backup(harness.GuestCase):
         engine, output = self.engine(), self.guest.root / "mine.tar.zst"
         real = {name: getattr(engine.state, name) for name in ("sync_dir", "write")}
 
-        class Killed(BaseException):
-            pass
-
         def failing(name, error):
             """Fail that function's next call once the bundle is published, before it acts or, for write, after."""
             def fails(*args):
@@ -158,6 +160,83 @@ class Backup(harness.GuestCase):
                 self.assertRaisesRegex(engine.Failure, "exists already; backup abandoned"):
             self.command(engine, "backup", "--output", output)
         self.assertEqual(output.read_text(), "someone else's")
+        self.settled("v1.0.0")
+
+    def test_a_copy_of_our_bundle_that_is_not_ours_stays(self):
+        """Another writer's file has the very bytes and time of our own, and still is not ours to remove."""
+        self.ready()
+        engine, output = self.engine(), self.guest.root / "mine.tar.zst"
+        publish, patch = engine.place.publish, harness.unittest.mock.patch.object
+
+        def taken(source, target):
+            """It has the name first."""
+            shutil.copy2(source, target)
+            theirs.append(engine.place.identity(target))
+            publish(source, target)
+
+        def taken_and_killed_before(source, target):
+            shutil.copy2(source, target)
+            theirs.append(engine.place.identity(target))
+            raise Killed
+
+        def taken_and_killed_after(source, target):
+            with self.assertRaises(FileExistsError):
+                taken(source, target)
+            raise Killed
+
+        def replaced(source, target):
+            """We have the name first, and then it is replaced."""
+            shutil.copy2(source, f"{target}.new")
+            publish(source, target)
+            os.replace(f"{target}.new", target)
+            theirs.append(engine.place.identity(target))
+            raise OSError("forced")
+        for act in (taken, taken_and_killed_before, taken_and_killed_after, replaced):
+            for links in (True, False):
+                for cut_off in (False, True):  # recovery itself, after it has dealt with the files
+                    with self.subTest(act.__name__, links=links, cut_off=cut_off):
+                        theirs = []
+                        after_files = patch(engine.shutil, "rmtree", side_effect=Killed if cut_off else None)
+                        with patch(engine.place, "publish", act), after_files, \
+                                patch(engine.os, "link", os.link if links else no_links), \
+                                self.assertRaises((engine.Failure, Killed)):
+                            self.command(engine, "backup", "--output", output)
+                        if cut_off:
+                            with after_files, self.assertRaises(Killed):
+                                self.command(engine, "recover")
+                        if self.guest.operation():
+                            self.command(engine, "recover")
+                        self.assertEqual([engine.place.identity(output)], theirs)
+                        self.assertEqual((self.subjects(output), self.parts(output)), (["before"], []))
+                        self.assertNotIn("pending_operation", self.guest.state())
+                        output.unlink()
+        self.settled("v1.0.0")
+
+    def test_killed_while_the_bundle_gets_its_name(self):
+        """Between the two names, and right after: it is our own file, and goes."""
+        self.ready()
+        engine, output = self.engine(), self.guest.root / "mine.tar.zst"
+        publish, patch = engine.place.publish, harness.unittest.mock.patch.object
+
+        def killed_after(source, target):
+            publish(source, target)
+            raise Killed
+
+        def kept(path, *args, **options):
+            if str(path).endswith(".part"):
+                raise Killed
+            unlink(path, *args, **options)
+        unlink = os.unlink
+        for name, links, parts, patched in (
+                ("two names", True, 1, patch(engine.os, "unlink", kept)),
+                ("linked", True, 0, patch(engine.place, "publish", killed_after)),
+                ("renamed", False, 0, patch(engine.place, "publish", killed_after))):
+            with self.subTest(name):
+                with patched, patch(engine.os, "link", os.link if links else no_links), self.assertRaises(Killed):
+                    self.command(engine, "backup", "--output", output)
+                self.assertEqual((output.exists(), len(self.parts(output))), (True, parts))
+                self.command(engine, "recover")
+                self.assertEqual((output.exists(), self.parts(output)), (False, []))
         self.settled("v1.0.0")
 
     def test_a_place_that_rack_cleans_up_is_refused(self):

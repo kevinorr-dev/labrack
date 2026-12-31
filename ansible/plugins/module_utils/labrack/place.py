@@ -27,6 +27,19 @@ def remove(path):
         path.unlink(missing_ok=True)
 
 
+def identity(path):
+    """What tells a file from every other one, a copy too, and stays the same when publish() gives it a new name.
+
+    None when there is no such file. The device is not part of it, as its number can change when the guest restarts. The
+    time is, because a new file can get the inode number of one that was deleted.
+    """
+    try:
+        status = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return [status.st_ino, status.st_mtime_ns]
+
+
 def publish(source, target):
     """Rename a file, or raise FileExistsError when something has the new name, however late it came."""
     try:

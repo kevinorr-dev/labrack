@@ -344,11 +344,11 @@ def recover(inst, interrupted=False):
 def abandon(inst):
     """Drop an operation that has not changed the app yet, and start again what it stopped."""
     operation = inst.operation
+    published = operation.get("published")
+    if published and place.identity(published["path"]) == published["identity"]:
+        Path(published["path"]).unlink(missing_ok=True)
     if operation.get("part"):
         Path(operation["part"]).unlink(missing_ok=True)
-    published = operation.get("published")
-    if published and Path(published["path"]).is_file() and bundle.digest(published["path"]) == published["sha256"]:
-        Path(published["path"]).unlink()
     shutil.rmtree(engines.staging(operation["id"]), ignore_errors=True)
     down = operation.get("stopped") or []
     if down:
@@ -551,9 +551,13 @@ def write_bundle(inst, kind, live, mounts=None):
     return made
 
 
-def publish_bundle(inst, final, made):
-    """Give the verified .part file its final name. That is recorded first, so that abandon() can take it back."""
-    inst.mark(published={"path": str(final), "sha256": made["sha256"]})
+def publish_bundle(inst, final):
+    """Give the verified .part file its final name.
+
+    What is about to get the name is recorded first, so that abandon() can take it back. It may not get the name, or
+    lose it to another writer, so the record says which file it is: one with the same content can be someone else's.
+    """
+    inst.mark(published={"path": str(final), "identity": place.identity(inst.operation["part"])})
     try:
         place.publish(inst.operation["part"], final)
     except FileExistsError:
@@ -569,7 +573,7 @@ def automatic_backup(inst, kind):
     inst.stage("backing_up", part=f"{final}.part", stopped=running)
     containers.stop(inst.project)
     made = write_bundle(inst, kind, live=False)
-    publish_bundle(inst, final, made)
+    publish_bundle(inst, final)
     inst.mark(backup={"path": str(final), "sha256": made["sha256"]}, backup_verified=True)
     say(f"{inst.label}: verified backup {final}")
 
@@ -779,11 +783,11 @@ def backup(inst, args):
         defaults_written(inst)
         if args.stop:
             containers.stop(inst.project)
-        made = write_bundle(inst, "manual", live=bool(running) and not args.stop,
-                            mounts=external if args.include_mounts else {})
+        write_bundle(inst, "manual", live=bool(running) and not args.stop,
+                     mounts=external if args.include_mounts else {})
         if args.stop:
             containers.start(running)
-        publish_bundle(inst, final, made)
+        publish_bundle(inst, final)
         inst.finish()
     prune_bundles(inst)
     say(f"{inst.label}: backed up to {final}")
