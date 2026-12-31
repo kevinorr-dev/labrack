@@ -95,6 +95,73 @@ class Backup(harness.GuestCase):
             self.serves("v1.0.0", "before")
             self.settled("v1.0.0")
 
+    def test_a_failure_after_the_bundle_has_its_name(self):
+        """Every step from the rename to the end of the operation fails once, by an error and by a kill."""
+        self.ready()
+        engine, output = self.engine(), self.guest.root / "mine.tar.zst"
+        real = {name: getattr(engine.state, name) for name in ("sync_dir", "write")}
+
+        class Killed(BaseException):
+            pass
+
+        def failing(name, error):
+            """Fail that function's next call once the bundle is published, before it acts or, for write, after."""
+            def fails(*args):
+                if not output.exists() or done:
+                    return real[name.partition("-")[0]](*args)
+                done.append(name)
+                if name == "write-late":
+                    real["write"](*args)
+                raise error
+            return fails
+        for name in ("sync_dir", "write", "write-late"):
+            for error in (OSError("forced"), Killed()):
+                with self.subTest(name, error=error):
+                    done = []
+                    with harness.unittest.mock.patch.object(engine.state, name.partition("-")[0], failing(name, error)):
+                        with self.assertRaises((engine.Failure, Killed)) as caught:
+                            self.command(engine, "backup", "--output", output)
+                    self.assertEqual(done, [name])
+                    ended = name == "write-late" and isinstance(error, Killed)  # it had reached the disk
+                    if isinstance(error, Killed) and not ended:
+                        self.assertTrue(output.exists())
+                        self.command(engine, "recover")
+                    elif not ended:
+                        self.assertIn("backup abandoned", str(caught.exception))
+                    self.assertEqual(output.exists(), ended)
+                    self.assertNotIn("pending_operation", self.guest.state())
+                    output.unlink(missing_ok=True)
+                    self.command(engine, "backup", "--output", output)  # the same one can be tried again
+                    self.assertEqual(self.subjects(output), ["before"])
+                    output.unlink()
+        self.serves("v1.0.0", "before")
+
+    def test_a_file_that_is_not_ours_stays(self):
+        """Something else takes the name while the bundle is written: it is neither replaced nor removed."""
+        self.ready()
+        engine, output = self.engine(), self.guest.root / "mine.tar.zst"
+        write = engine.write_bundle
+
+        def slow(*args, **options):
+            made = write(*args, **options)
+            output.write_text("someone else's")
+            return made
+        with harness.unittest.mock.patch.object(engine, "write_bundle", slow), \
+                self.assertRaisesRegex(engine.Failure, "exists already; backup abandoned"):
+            self.command(engine, "backup", "--output", output)
+        self.assertEqual(output.read_text(), "someone else's")
+        self.settled("v1.0.0")
+
+    def test_tidying_up_cannot_fail_a_backup(self):
+        self.ready()
+        engine, output = self.engine(), self.guest.root / "mine.tar.zst"
+        with harness.unittest.mock.patch.object(engine.place, "remove", side_effect=OSError("forced")):
+            (self.guest.dir() / f".old-{'0' * 16}").mkdir()
+            self.command(engine, "backup", "--output", output)
+        self.assertEqual(self.subjects(output), ["before"])
+        self.ok(self.guest.rack("backup"))  # the next one takes what was left
+        self.settled("v1.0.0")
+
     def test_interrupted_while_the_app_is_stopped(self):
         self.ready()
         output = self.guest.root / "mine.tar.zst"

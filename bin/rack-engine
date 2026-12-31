@@ -139,7 +139,8 @@ class Instance:
         """End the operation: its results and the end of pending_operation reach the disk together."""
         new = {**self.state, **fields}
         new.pop("pending_operation", None)
-        self.save(new)
+        with uninterrupted():
+            self.save(new)
         self.clean()
 
     def delete(self):
@@ -155,9 +156,11 @@ class Instance:
                     directory.rmdir()
 
     def clean(self):
-        for path in self.dir.iterdir():
-            if re.fullmatch(r"\.(staging|old)-[0-9a-f]{16}", path.name):
-                place.remove(path)
+        """Remove what operations worked with. It comes after the end of one, so a problem here can't fail it."""
+        with warned("temporary files were not removed"):
+            for path in self.dir.iterdir():
+                if re.fullmatch(r"\.(staging|old)-[0-9a-f]{16}", path.name):
+                    place.remove(path)
 
     def staging(self):
         return self.dir / f".staging-{self.operation['id']}"
@@ -237,6 +240,15 @@ def untemplated(variables):
     return "!unsafe " + re.sub(r"[^ -~]", lambda match: f"\\U{ord(match[0]):08x}", text) + "\n"
 
 
+@contextlib.contextmanager
+def warned(what):
+    """Make a failure a warning, for tidying up after an operation that has succeeded."""
+    try:
+        yield
+    except (Failure, OSError) as error:
+        say(f"warning: {what}: {error}")
+
+
 # Recovery
 
 
@@ -307,6 +319,9 @@ def abandon(inst):
     operation = inst.operation
     if operation.get("part"):
         Path(operation["part"]).unlink(missing_ok=True)
+    published = operation.get("published")
+    if published and Path(published["path"]).is_file() and bundle.digest(published["path"]) == published["sha256"]:
+        Path(published["path"]).unlink()
     shutil.rmtree(engines.staging(operation["id"]), ignore_errors=True)
     down = operation.get("stopped") or []
     if down:
@@ -507,8 +522,11 @@ def write_bundle(inst, kind, live, mounts=None):
     return made
 
 
-def publish_bundle(inst, final):
-    """Give the verified .part file its final name, and record that the backup can be relied on."""
+def publish_bundle(inst, final, made):
+    """Give the verified .part file its final name. That is recorded first, so that abandon() can take it back."""
+    if os.path.lexists(final):
+        raise Failure(f"{final} exists already")
+    inst.mark(published={"path": str(final), "sha256": made["sha256"]})
     os.rename(inst.operation["part"], final)
     state.sync_dir(Path(final).parent)
 
@@ -521,7 +539,7 @@ def automatic_backup(inst, kind):
     inst.stage("backing_up", part=f"{final}.part", stopped=running)
     containers.stop(inst.project)
     made = write_bundle(inst, kind, live=False)
-    publish_bundle(inst, final)
+    publish_bundle(inst, final, made)
     inst.mark(backup={"path": str(final), "sha256": made["sha256"]}, backup_verified=True)
     say(f"{inst.label}: verified backup {final}")
 
@@ -530,9 +548,10 @@ def prune_bundles(inst):
     """Keep the newest automatic pre-update bundles, and any that an unfinished operation needs."""
     needed = ((inst.operation or {}).get("backup") or {}).get("path")
     automatic = [path for path in inst.backups.glob("pre-update-*") if AUTOMATIC.fullmatch(path.name)]
-    for old in sorted(automatic)[:-KEEP_BUNDLES]:
-        if str(old) != needed:
-            old.unlink()
+    with warned("older automatic backups were not removed"):
+        for old in sorted(automatic)[:-KEEP_BUNDLES]:
+            if str(old) != needed:
+                old.unlink()
 
 
 # Commands
@@ -657,10 +676,8 @@ def commit(inst):
 
 def prune(inst):
     """Last, because it can remove the engine and runtime this process runs from."""
-    try:
+    with warned("unused engines were not removed"):
         engines.prune()
-    except (Failure, OSError) as error:
-        say(f"warning: unused engines were not removed: {error}")
 
 
 def backup(inst, args):
@@ -705,11 +722,11 @@ def backup(inst, args):
         defaults_written(inst)
         if args.stop:
             containers.stop(inst.project)
-        write_bundle(inst, "manual", live=bool(running) and not args.stop,
-                     mounts=external if args.include_mounts else {})
+        made = write_bundle(inst, "manual", live=bool(running) and not args.stop,
+                            mounts=external if args.include_mounts else {})
         if args.stop:
             containers.start(running)
-        publish_bundle(inst, final)
+        publish_bundle(inst, final, made)
         inst.finish()
     prune_bundles(inst)
     say(f"{inst.label}: backed up to {final}")
