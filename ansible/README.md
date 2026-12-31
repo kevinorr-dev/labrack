@@ -39,7 +39,8 @@ instance back before it does anything else. `rack recover` does only that.
 | `committed` | Set the normal restart policy, record the new version | Finished, not undone |
 
 When putting it back fails too, the state is `recovery_failed` and the app stays stopped. `rack recover` tries again,
-and `rack restore <bundle>` starts from any bundle.
+and `rack restore <bundle>` starts from any bundle. `rack install`, `rack restore` and `rack remove` replace a failed
+recovery only when they succeed: until then `failed_before` keeps it, with its backup, and `rack recover` still works.
 
 A bundle is a `.tar.zst` with `data/`, `settings.yml`, `secrets.yml`, `mounts/` when asked for, and `bundle.json`. It
 holds the app's secrets, so treat it as one. A restore takes the version from it, but never the image's repository, nor

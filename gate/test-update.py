@@ -342,6 +342,23 @@ class Update(harness.GuestCase):
         self.serves("v1.0.0", "before")
         self.settled("v1.0.0")
 
+    def test_a_failed_reinstall_after_a_failed_recovery(self):
+        self.ready()
+        self.guest.set("faults", [{"match": " up ", "do": "hang"}])
+        run = self.guest.start("install", "--app", "mailpit")
+        self.wait_for(lambda: " up " in self.guest.calls().splitlines()[-1], "the install to reach docker")
+        os.kill(run.pid, signal.SIGKILL)
+        run.wait()
+        self.guest.set("faults", [{"match": " up ", "do": "fail"}])
+        self.fails(self.guest.rack("recover"), "recovery_failed")
+        failed = self.guest.state()
+        self.fails(self.guest.rack("install"), "forced failure", "run `rack recover`")
+        self.assertEqual(self.guest.state(), failed)
+        self.guest.set("faults", [])
+        self.ok(self.guest.rack("recover"))
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+
     def test_two_instances_live_side_by_side(self):
         self.ready()
         self.guest.settings("two", label="second")

@@ -109,8 +109,8 @@ class Instance:
         """Claim the instance: record a new operation, owned by this process, before it changes anything."""
         new = self.state or {"schema_version": state.SCHEMA, "engine_release": RELEASE}
         prior = new.get("status") or "new"
-        if prior == "recovery_failed":
-            prior = "installed" if new.get("app_version") else "new"
+        if self.operation:  # a failed recovery, which stays to be done unless this operation succeeds
+            fields["failed_before"] = self.operation
         operation = {
             "id": secrets.token_hex(8), "kind": kind, "stage": stage, "started_at": state.now(), "owner": state.owner(),
             "prior_status": prior, **fields}
@@ -143,6 +143,25 @@ class Instance:
             self.save(new)
         self.clean()
 
+    def give_up(self):
+        """End the operation as if it had never begun. A failed recovery that it was to replace is there again."""
+        operation = self.operation
+        if not operation.get("failed_before"):
+            self.finish(status=operation["prior_status"])
+            return
+        with uninterrupted():
+            self.save({**self.state, "status": operation["prior_status"],
+                       "pending_operation": operation["failed_before"]})
+        self.clean()
+
+    def unfinished(self):
+        """The operation and the failed ones before it, whose backups and moved files are still needed."""
+        found, operation = [], self.operation
+        while operation:
+            found.append(operation)
+            operation = operation.get("failed_before")
+        return found
+
     def delete(self):
         """Delete the instance, state.json last, so that a deletion that is cut off can be finished."""
         for path in self.dir.iterdir():
@@ -157,9 +176,11 @@ class Instance:
 
     def clean(self):
         """Remove what operations worked with. It comes after the end of one, so a problem here can't fail it."""
+        needed = [operation["id"] for operation in self.unfinished()]
         with warned("temporary files were not removed"):
             for path in self.dir.iterdir():
-                if re.fullmatch(r"\.(staging|old)-[0-9a-f]{16}", path.name):
+                match = re.fullmatch(r"\.(?:staging|old)-([0-9a-f]{16})", path.name)
+                if match and match[1] not in needed:
                     place.remove(path)
 
     def staging(self):
@@ -254,20 +275,18 @@ def warned(what):
 
 def settle(inst, allow_failed=False, retry_failed=False):
     """Before a command changes an instance: refuse while another runs, and first recover an interrupted one."""
-    operation = inst.operation
-    if not operation:
-        return
-    if state.is_active(operation):
-        raise Failure(f"{inst.label}: {operation['kind']} is running ({operation['stage']}, "
-                      f"PID {operation['owner']['pid']})")
-    if operation["stage"] == "recovery_failed" and not retry_failed:
-        if allow_failed:
-            return
-        raise Failure(f"{inst.label}: recovery failed before: {operation.get('error')}. Fix the cause and run "
-                      f"`rack recover`, or `rack restore` a bundle from {inst.backups}")
-    say(f"{inst.label}: {operation['kind']} was interrupted during "
-        f"{operation.get('failed_stage') or operation['stage']}")
-    say(f"{inst.label}: {recover(inst, interrupted=True)}")
+    while operation := inst.operation:  # undoing one can lead back to a failed recovery from before it
+        if state.is_active(operation):
+            raise Failure(f"{inst.label}: {operation['kind']} is running ({operation['stage']}, "
+                          f"PID {operation['owner']['pid']})")
+        if operation["stage"] == "recovery_failed" and not retry_failed:
+            if allow_failed:
+                return
+            raise Failure(f"{inst.label}: recovery failed before: {operation.get('error')}. Fix the cause and run "
+                          f"`rack recover`, or `rack restore` a bundle from {inst.backups}")
+        say(f"{inst.label}: {operation['kind']} was interrupted during "
+            f"{operation.get('failed_stage') or operation['stage']}")
+        say(f"{inst.label}: {recover(inst, interrupted=True)}")
     if not retry_failed and (new_release := (inst.state or {}).get("engine_release")) and new_release != RELEASE:
         other = paths.ENGINES / new_release / "bin/rack-engine"
         if not other.is_file():
@@ -330,11 +349,13 @@ def abandon(inst):
         inst.delete()
         inst.state = None
         return f"{operation['kind']} abandoned, nothing was changed"
-    inst.finish(status=operation["prior_status"])
+    inst.give_up()
     return f"{operation['kind']} abandoned; {current(inst)}"
 
 
 def current(inst):
+    if inst.operation:
+        return f"the {inst.operation['kind']} whose recovery failed before still has to be recovered: run `rack recover`"
     if inst.state.get("app_version") and inst.state.get("status") == "installed":
         return f"the app is on {described(inst.state['app_version'], inst.state['artifacts'])}"
     return "the app is not installed"
@@ -358,7 +379,7 @@ def roll_back(inst):
         inst.play("restore", "rollback", **variables | common)
     else:
         inst.play("restore", "undo", **common)
-    inst.finish(status=operation["prior_status"])
+    inst.give_up()
     prune_bundles(inst)
     return f"rolled back; {current(inst)}"
 
@@ -546,11 +567,11 @@ def automatic_backup(inst, kind):
 
 def prune_bundles(inst):
     """Keep the newest automatic pre-update bundles, and any that an unfinished operation needs."""
-    needed = ((inst.operation or {}).get("backup") or {}).get("path")
+    needed = [(operation.get("backup") or {}).get("path") for operation in inst.unfinished()]
     automatic = [path for path in inst.backups.glob("pre-update-*") if AUTOMATIC.fullmatch(path.name)]
     with warned("older automatic backups were not removed"):
         for old in sorted(automatic)[:-KEEP_BUNDLES]:
-            if str(old) != needed:
+            if str(old) not in needed:
                 old.unlink()
 
 
@@ -585,6 +606,10 @@ def target_text(target):
 def undo_install(inst, interrupted):
     """An install that didn't finish: remove a new app's containers, and deploy an installed one again."""
     operation = inst.operation
+    if operation.get("failed_before"):
+        containers.stop(inst.project)
+        inst.give_up()
+        return current(inst)
     if operation["prior_status"] == "installed":
         if interrupted:
             inst.play("install", "deploy", **inst.variables(ENGINE, inst.state["app_version"], inst.state["artifacts"]))
@@ -758,8 +783,8 @@ def restore(inst, args):
                 raise Failure(f"{path} is not empty; use --map-path {path}=<empty directory>")
         target = {"engine_release": RELEASE, "app_version": meta["app_version"], "artifacts": meta["artifacts"]}
         inst.play("update", "pull", labrack_artifacts=target["artifacts"])
-        if inst.holds_data() or inst.operation["prior_status"] == "installed":
-            check_space(inst, backup=bundle.tree_size(inst.data))
+        if inst.holds_data() or inst.operation["prior_status"] in ("installed", "recovery_failed"):
+            check_space(inst, backup=bundle.tree_size(inst.data) if inst.data.is_dir() else 0)
             automatic_backup(inst, "pre-restore")
         else:
             inst.stage("backing_up", stopped=containers.running(inst.project))
@@ -826,7 +851,7 @@ def remove(inst, args):
         done = finish_remove(inst)
     except Exception:
         if inst.dir.exists() and inst.operation and inst.operation["stage"] == "applying":
-            inst.finish(status=inst.operation["prior_status"])
+            inst.give_up()
         raise
     say(f"{inst.label}: {done}")
 

@@ -109,6 +109,64 @@ class Restore(harness.GuestCase):
         self.serves("v1.0.0", "old")
         self.settled("v1.0.0")
 
+    def test_a_failed_recovery_outlives_what_should_have_replaced_it(self):
+        """A bad bundle, a restore that fails or is cut off, and a failed removal: `rack recover` still works after."""
+        bundle, bad = self.bundle(), self.guest.root / "bad.tar.zst"
+        bad.write_bytes(b"not a bundle")
+        self.guest.publish("v2.0.0", "v1.0.0")
+        self.guest.set("broken", ["v1.0.0", "v2.0.0"])
+        self.fails(self.guest.rack("update", "--app-only"), "recovery_failed")
+        failed = self.guest.state()
+
+        def still_failed():
+            self.assertEqual(self.guest.state(), failed)
+            self.assertTrue(Path(failed["pending_operation"]["backup"]["path"]).exists())
+            self.assertIsNone(self.guest.app())
+        again = "the update whose recovery failed before still has to be recovered: run `rack recover`"
+        self.fails(self.guest.rack("restore", bad, "--app", "mailpit"), "failed during preflight", again)
+        still_failed()
+        for _ in range(4):  # more than retention keeps of an older backup's kind
+            self.fails(self.guest.rack("restore", bundle), "failed during verifying", "rolled back", again)
+            still_failed()
+        self.guest.set("faults", [{"match": "^ps --all", "do": "fail"}])
+        for flags in ([], ["--purge-data"]):
+            self.fails(self.guest.rack("remove", *flags), "forced failure")
+            still_failed()
+        for match, stage in (("^pull", "preflight"), (" up ", "verifying")):
+            self.guest.set("faults", [{"match": match, "do": "hang", "stage": stage}])
+            calls = len(self.guest.calls())
+            run = self.guest.start("restore", str(bundle))
+            self.wait_for(lambda calls=calls, match=match, stage=stage: self.guest.operation().get("stage") == stage
+                          and harness.re.search(match, self.guest.calls()[calls:], harness.re.M), "the restore to hang")
+            os.kill(run.pid, signal.SIGKILL)
+            run.wait()
+            self.guest.set("faults", [])
+            self.fails(self.guest.rack("backup"), "recovery failed before")  # it undoes only the restore
+            still_failed()
+        self.guest.set("broken", [])
+        self.assertIn("rolled back", self.ok(self.guest.rack("recover")))
+        self.serves("v1.0.0", "old")
+        self.settled("v1.0.0")
+
+    def test_a_failed_recovery_after_a_failed_recovery(self):
+        """`rack recover` goes back through both, to files that no backup holds: only what the first restore moved."""
+        bundle = self.bundle()
+        self.ok(self.guest.rack("remove", "--purge-data"))
+        self.guest.settings(label="mine")
+        settings = (self.guest.dir() / "settings.yml").read_text()
+        self.guest.set("broken", ["v1.0.0"])
+        self.guest.set("faults", [{"match": "^ps --all", "do": "fail"}])
+        for _ in range(2):
+            self.fails(self.guest.rack("restore", bundle), "failed", "recovery_failed")
+        self.assertIsNotNone(self.guest.operation()["failed_before"]["id"])
+        self.fails(self.guest.rack("recover"), "recovery_failed")
+        self.guest.set("faults", [])
+        self.assertEqual(self.ok(self.guest.rack("recover")).count("rolled back"), 2)
+        self.assertEqual((self.guest.dir() / "settings.yml").read_text(), settings)
+        self.assertEqual((self.guest.state()["status"], self.guest.operation(), self.guest.containers()),
+                         ("new", {}, {}))
+        self.leaves_nothing_behind()
+
     def test_interrupted(self):
         bundle = self.bundle()
         self.moved_on()
