@@ -696,10 +696,8 @@ def restore(inst, args):
         trust_artifacts(manifest, meta, source)
         settings = map_paths(manifest, staging / "settings.yml", args.map_path)
         manifests.secrets(manifest, staging / "secrets.yml")
-        mounts = {name: settings.get(name) for name in meta["mounts"]}
-        for name, path in mounts.items():
-            if not path:
-                raise Failure(f"{source} holds {name}, which is not set in its settings.yml")
+        mounts = trust_mounts(manifest, meta, settings, source)
+        for path in mounts.values():
             if os.path.lexists(path) and not (os.path.isdir(path) and not os.listdir(path)):
                 raise Failure(f"{path} is not empty; use --map-path {path}=<empty directory>")
         target = {"engine_release": RELEASE, "app_version": meta["app_version"], "artifacts": meta["artifacts"]}
@@ -731,6 +729,18 @@ def trust_artifacts(manifest, meta, source):
                 or not re.fullmatch(r"\w[\w.-]{0,127}", str(given.get("tag"))) \
                 or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(given.get("digest"))):
             raise Failure(f"{source}: component {name} is not a pinned {item.get('image', 'package')} image")
+
+
+def trust_mounts(manifest, meta, settings, source):
+    """Where the bundle's host directories go: only to settings the manifest declares as paths, as {setting: path}."""
+    declared, found = manifests.mounts(manifest, settings), {}
+    for name in meta["mounts"]:
+        if manifest.get("settings", {}).get(name, {}).get("type") != "path":
+            raise Failure(f"{source} holds mounts/{name}, and {manifest['name']} has no host directory {name}")
+        if name not in declared:
+            raise Failure(f"{source} holds mounts/{name}, and {name} is not set in its settings.yml")
+        found[name] = declared[name]
+    return found
 
 
 def map_paths(manifest, file, pairs):

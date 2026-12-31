@@ -386,7 +386,10 @@ def unbundled(path):
 
 
 def rebundled(source, target, change=lambda meta: None, extra=None, replace=None):
-    """Copy a bundle with bundle.json changed, files replaced, and extra files added, which it lists as it should."""
+    """Copy a bundle with bundle.json changed, files replaced, and extra files added, which it lists as it should.
+
+    An extra file whose content is None is a directory.
+    """
     data = io.BytesIO(subprocess.run(["zstd", "-dcq", str(source)], capture_output=True, check=True).stdout)
     out = io.BytesIO()
 
@@ -403,6 +406,12 @@ def rebundled(source, target, change=lambda meta: None, extra=None, replace=None
                 continue
             meta = json.loads(old.extractfile(member).read())
             for name, content in (extra or {}).items():
+                if content is None:
+                    info = tarfile.TarInfo(name)
+                    info.type, info.mode = tarfile.DIRTYPE, 0o755
+                    new.addfile(info)
+                    meta["entries"][name] = {"type": "dir"}
+                    continue
                 add(new, tarfile.TarInfo(name), content)
                 meta["entries"][name] = {"type": "file", "size": len(content),
                                          "sha256": hashlib.sha256(content).hexdigest()}

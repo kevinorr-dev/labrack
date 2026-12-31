@@ -171,6 +171,24 @@ class Restore(harness.GuestCase):
                 self.assertEqual((self.live(), self.guest.containers()), (before, containers))
         self.fails(self.guest.rack("restore", self.guest.root / "none"), "no such bundle")
 
+    def test_a_bundle_cannot_name_a_mount_the_app_does_not_have(self):
+        good, bad, outside = self.bundle(), self.guest.root / "bad.tar.zst", self.guest.root / "outside"
+        files = {"mounts/label": None, "mounts/label/planted": b"x"}
+        for existing in (False, True):
+            if existing:
+                outside.mkdir()
+            content = json.dumps({"label": str(outside), **self.guest.ports["default"]}).encode()
+
+            def change(meta, content=content):
+                meta["mounts"] = {"label": str(outside)}
+                meta["entries"]["settings.yml"] = {"type": "file", "size": len(content), "sha256":
+                                                   harness.hashlib.sha256(content).hexdigest()}
+            harness.rebundled(good, bad, change=change, extra=files, replace={"settings.yml": content})
+            self.fails(self.guest.rack("restore", bad), "failed during preflight",
+                       "holds mounts/label, and Mailpit has no host directory label")
+            self.assertEqual((outside.exists(), list(outside.glob("*"))), (existing, []))
+            self.settled("v1.0.0")
+
     def test_map_path(self):
         harness.add_mount_app(self.guest.engine)
         library, other = self.guest.root / "library", self.guest.root / "other place, $HOME"
