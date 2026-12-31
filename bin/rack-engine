@@ -127,6 +127,28 @@ class Instance:
                     place.remove(self.dir)
                 raise
 
+    def take_over(self):
+        """Claim an operation that another process left, so that only one rack undoes it.
+
+        What this process owns needs no claim: nobody else touches it while this process runs, and a full disk may
+        refuse to write one.
+        """
+        if self.operation.get("owner") == state.owner():
+            return
+        claimed = {**self.state, "pending_operation": {**self.operation, "owner": state.owner()}}
+        with state.locked(paths.APPS):
+            self.check_unchanged()
+            try:
+                self.write(claimed)
+            except OSError:
+                # The unfinished bundle may be what fills the disk. Nothing needs it any more, and until the lock is
+                # free nobody else can claim the operation.
+                if not self.operation.get("part"):
+                    raise
+                state.kill_orphans(self.operation["id"])
+                Path(self.operation["part"]).unlink(missing_ok=True)
+                self.write(claimed)
+
     def mark(self, status=None, **fields):
         """Change what the operation says about itself."""
         self.save({**self.state, **({"status": status} if status else {}),
@@ -309,7 +331,7 @@ def recover(inst, interrupted=False):
     Returns what was done. Every step can be repeated, so recovery can itself be interrupted.
     """
     with uninterrupted():
-        inst.mark(owner=state.owner())  # claims it, so that only one rack gets to end the orphans and undo things
+        inst.take_over()
         operation = inst.operation
         state.kill_orphans(operation["id"])
         kind, stage = operation["kind"], operation["stage"]
@@ -327,16 +349,20 @@ def recover(inst, interrupted=False):
             operation = inst.operation
             if not operation:
                 raise
-            if operation["stage"] not in ("applying", "verifying", "recovery_failed"):
+            unwritable = kind == "install" and isinstance(error, OSError)  # it changed no data, so the app can go on
+            if operation["stage"] not in ("applying", "verifying", "recovery_failed") or unwritable:
                 raise RecoveryFailed(f"{inst.label}: recovery is not finished: {error}. "
                                      "Run `rack recover` to try again") from error
-            inst.mark(status="recovery_failed", stage="recovery_failed", error=str(error),
-                      failed_stage=operation.get("failed_stage") or operation["stage"])
             try:
                 containers.stop(inst.project)
                 stopped = "the app is stopped"
             except Failure as problem:
                 stopped = f"the app could NOT be stopped: {problem}"
+            try:  # after the stop, because a full disk refuses this
+                inst.mark(status="recovery_failed", stage="recovery_failed", error=str(error),
+                          failed_stage=operation.get("failed_stage") or operation["stage"])
+            except (Failure, OSError) as problem:
+                stopped += f"; state.json could not be updated: {problem}"
             kept = f"; its data is in {operation['backup']['path']}" if operation.get("backup") else ""
             raise RecoveryFailed(f"{inst.label}: recovery_failed: {error}; {stopped}{kept}") from error
 
@@ -345,14 +371,14 @@ def abandon(inst):
     """Drop an operation that has not changed the app yet, and start again what it stopped."""
     operation = inst.operation
     published = operation.get("published")
-    if published and place.identity(published["path"]) == published["identity"]:
-        Path(published["path"]).unlink(missing_ok=True)
-    if operation.get("part"):
-        Path(operation["part"]).unlink(missing_ok=True)
-    shutil.rmtree(engines.staging(operation["id"]), ignore_errors=True)
-    down = operation.get("stopped") or []
-    if down:
-        containers.start(down)
+    try:
+        if published and place.identity(published["path"]) == published["identity"]:
+            Path(published["path"]).unlink(missing_ok=True)
+        if operation.get("part"):
+            Path(operation["part"]).unlink(missing_ok=True)
+        shutil.rmtree(engines.staging(operation["id"]), ignore_errors=True)
+    finally:  # the app doesn't wait for a file that can't be removed
+        containers.start(operation.get("stopped") or [])
     if operation["created_instance"]:
         inst.delete()
         return f"{operation['kind']} abandoned, nothing was changed"

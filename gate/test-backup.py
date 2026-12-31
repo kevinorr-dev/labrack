@@ -413,6 +413,118 @@ class Backup(harness.GuestCase):
         self.serves("v1.0.0", "before")
         self.settled("v1.0.0")
 
+    def full_disk(self, engine, still_full):
+        """state.write fails for want of space whenever still_full() says so."""
+        write = engine.state.write
+
+        def full(*args):
+            if still_full():
+                raise OSError(errno.ENOSPC, "forced: no space left on device")
+            write(*args)
+        return harness.unittest.mock.patch.object(engine.state, "write", full)
+
+    def test_a_full_disk_while_the_app_is_stopped(self):
+        """The unfinished bundle takes the last space. The app is started again, whether or not deleting it helps."""
+        self.ready()
+        self.guest.publish("v2.0.0", "v1.0.0")
+        engine, parts = self.engine(), []
+
+        def filled(inst, *_, **__):
+            self.assertEqual(engine.containers.running(inst.project), [])
+            parts.append(Path(inst.operation["part"]))
+            parts[-1].write_text("half")
+            raise OSError(errno.ENOSPC, "forced: no space left on device")
+        for command in (["backup", "--stop"], ["update", "--app-only"]):
+            for sustained in (False, True):
+                with self.subTest(command, sustained=sustained):
+                    parts.clear()
+                    with harness.unittest.mock.patch.object(engine, "write_bundle", filled), \
+                            self.full_disk(engine, lambda sustained=sustained: parts and (
+                                sustained or parts[0].exists())), \
+                            self.assertRaisesRegex(engine.Failure, "recovery is not finished: .*no space left"
+                                                   if sustained else "abandoned; the app is on v1.0.0"):
+                        self.command(engine, *command)
+                    self.assertFalse(parts[0].exists())
+                    self.serves("v1.0.0", "before")
+                    self.assertEqual(self.guest.operation().get("stage"), "backing_up" if sustained else None)
+                    if sustained:
+                        self.command(engine, "recover")
+                    self.settled("v1.0.0")
+
+    def test_a_full_disk_after_an_interruption(self):
+        """Another rack claims the operation before it undoes it, and frees the space that this needs."""
+        self.ready()
+        (self.guest.docker / "zstd-hang").touch()
+        run = self.guest.start("backup", "--stop")
+        self.wait_for(lambda: self.guest.bundles("*.part") + self.guest.bundles(".*.part"), "the bundle to be started")
+        os.kill(run.pid, signal.SIGKILL)
+        run.wait()
+        engine, before = self.engine(), self.guest.state()
+        [part] = self.parts(self.guest.dir() / "backups/any")
+        with self.full_disk(engine, lambda: True), harness.unittest.mock.patch.object(
+                engine.containers, "start") as start, self.assertRaisesRegex(OSError, "no space left"):
+            self.command(engine, "recover")
+        start.assert_not_called()  # without the claim, another rack may be doing the same
+        self.assertEqual((self.guest.state(), part.exists()), (before, False))
+        part.write_text("half")
+        with self.full_disk(engine, part.exists):
+            self.command(engine, "recover")
+        (self.guest.docker / "zstd-hang").unlink()
+        self.assertFalse(part.exists())
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+
+    def test_a_full_disk_while_an_update_is_undone(self):
+        """The prior version can't be put back for good, so the app is stopped, although that can't be recorded."""
+        self.ready()
+        self.guest.publish("v2.0.0", "v1.0.0")
+        self.guest.set("broken", ["v2.0.0"])
+        engine = self.engine()
+        with self.full_disk(engine, lambda: self.guest.operation().get("stage") == "verifying"), \
+                self.assertRaisesRegex(engine.Failure, "recovery_failed: .*the app is stopped; state.json could not be "
+                                                       "updated: .*no space left.*its data is in"):
+            self.command(engine, "update", "--app-only")
+        self.assertIsNone(self.guest.app())
+        self.assertEqual(self.guest.operation()["stage"], "verifying")
+        self.command(engine, "recover")
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+
+    def test_a_full_disk_while_an_app_is_installed_again(self):
+        """Nothing has changed its data, so it goes on."""
+        self.ready()
+        engine, played = self.engine(), []
+        play = engine.Instance.play
+
+        def fails_at_the_end(*args, **options):
+            play(*args, **options)
+            played.append(True)
+            raise engine.Failure("forced")
+        with harness.unittest.mock.patch.object(engine.Instance, "play", fails_at_the_end), \
+                self.full_disk(engine, lambda: played), \
+                self.assertRaisesRegex(engine.Failure, "recovery is not finished: .*no space left"):
+            self.command(engine, "install")
+        self.serves("v1.0.0", "before")
+        self.command(engine, "recover")
+        self.serves("v1.0.0", "before")
+        self.settled("v1.0.0")
+
+    def test_a_file_that_cannot_be_removed_does_not_keep_the_app_stopped(self):
+        self.ready()
+        engine, unlink = self.engine(), Path.unlink
+
+        def kept(path, *args, **options):
+            if path.name.endswith(".part"):
+                raise OSError(errno.EIO, "forced")
+            unlink(path, *args, **options)
+        with harness.unittest.mock.patch.object(engine, "write_bundle", side_effect=engine.Failure("no")), \
+                harness.unittest.mock.patch.object(Path, "unlink", kept), \
+                self.assertRaisesRegex(engine.Failure, "recovery is not finished: .*forced"):
+            self.command(engine, "backup", "--stop")
+        self.serves("v1.0.0", "before")
+        self.command(engine, "recover")
+        self.settled("v1.0.0")
+
     def test_include_mounts(self):
         harness.add_mount_app(self.guest.engine)
         library = self.guest.root / "library, $x"
