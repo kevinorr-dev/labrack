@@ -29,9 +29,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - id: tested
+        run: |
+          ref=$(python3 release/publish.py tested-ref --ref "$REF")
+          printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+        env:
+          REF: ${{ inputs.ref }}
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ steps.tested.outputs.ref }}
           path: tested
           persist-credentials: false
       - run: python3 release/publish.py production --version "$VERSION" --ref "$REF" --tree tested

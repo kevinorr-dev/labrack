@@ -13,6 +13,7 @@ failed before that leaves the draft, which the next run of the same tag takes ov
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -62,20 +63,28 @@ def candidate(api, builder, tree, commit, target):
     return tag
 
 
+def tested_ref(ref):
+    """An exact checkout input. A branch with the same name as an RC tag cannot shadow the tag."""
+    if re.fullmatch(r"[0-9a-fA-F]{40}", ref):
+        return ref.lower()
+    if tags.RC.fullmatch(ref):
+        return f"refs/tags/{ref}"
+    raise ValueError("give the tested commit (whole ID) or release candidate tag as the ref")
+
+
 def production(api, builder, version, ref, tree, commit, target, branch):
     """`branch` is what the workflow was started on. Only main can deploy the site that has to follow."""
     if branch != "refs/heads/main":
         raise ValueError(f"start this workflow on main, not {branch}: only main can deploy the site")
-    if not ref.strip():
-        raise ValueError("give the tested commit or release candidate as the ref")
+    tested_ref(ref)
     releases = api.releases()
     tags.check_production(version, releases, api.tags())
     publish(api, releases, version, commit, builder(tree, version, target), prerelease=False)
     return version
 
 
-def head(tree):
-    return subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], capture_output=True, text=True,
+def resolve(tree, ref):
+    return subprocess.run(["git", "-C", tree, "rev-parse", "--verify", f"{ref}^{{commit}}"], capture_output=True, text=True,
                           check=True).stdout.strip()
 
 
@@ -83,19 +92,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     kinds = parser.add_subparsers(dest="kind", required=True)
     kinds.add_parser("rc")
+    checkout = kinds.add_parser("tested-ref")
+    checkout.add_argument("--ref", required=True)
     full = kinds.add_parser("production")
     full.add_argument("--version", required=True)
     full.add_argument("--ref", required=True)
     full.add_argument("--tree", type=Path, required=True)
     args = parser.parse_args()
-    api = github.GitHub(json.loads((ROOT / "ansible/engine.json").read_text())["repository"])
     try:
+        if args.kind == "tested-ref":
+            print(tested_ref(args.ref))
+            return
+        api = github.GitHub(json.loads((ROOT / "ansible/engine.json").read_text())["repository"])
         with tempfile.TemporaryDirectory() as target:
             if args.kind == "rc":
-                tag = candidate(api, build, ROOT, head(ROOT), Path(target))
+                tag = candidate(api, build, ROOT, resolve(ROOT, "HEAD"), Path(target))
             else:
                 tree = args.tree.resolve()
-                tag = production(api, build, args.version, args.ref, tree, head(tree), Path(target),
+                ref = tested_ref(args.ref)
+                commit = resolve(tree, "HEAD")
+                if resolve(tree, ref) != commit:
+                    raise ValueError("the tested checkout is at a different commit from the requested ref")
+                tag = production(api, build, args.version, args.ref, tree, commit, Path(target),
                                  os.environ.get("GITHUB_REF", ""))
     except (ValueError, OSError, github.Failure, subprocess.CalledProcessError) as problem:
         sys.exit(f"publish.py: {problem}")

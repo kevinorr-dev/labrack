@@ -89,6 +89,13 @@ class Publish(unittest.TestCase):
                 self.production(**words)
         self.assertEqual(self.api.releases(), before)
 
+    def test_checkout_input(self):
+        self.assertEqual(publish.tested_ref(COMMIT), COMMIT)
+        self.assertEqual(publish.tested_ref("v0.1.0-rc.1"), "refs/tags/v0.1.0-rc.1")
+        for ref in ("", "main", "v0.1.0-rc.1\n"):
+            with self.subTest(ref), self.assertRaisesRegex(ValueError, "as the ref"):
+                publish.tested_ref(ref)
+
     def test_a_failure_leaves_a_draft_that_the_next_run_publishes(self):
         for call in ("upload SHA256SUMS", "publish"):
             with self.subTest(call):

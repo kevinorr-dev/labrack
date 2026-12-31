@@ -13,7 +13,9 @@ class GitHub:
         self.repository = repository
 
     def _api(self, path, *options, body=None):
-        command = ["gh", "api", path, *options, *([] if body is None else ["--input", "-"])]
+        command = ["gh", "api", path, *options]
+        if body is not None:
+            command.extend(["-H", "Content-Type: application/json", "--input", "-"])
         done = subprocess.run(command, input=None if body is None else json.dumps(body), capture_output=True, text=True)
         if done.returncode:
             raise Failure(f"gh api {path}: {done.stderr.strip()}")
