@@ -124,6 +124,12 @@ class Bootstrap(unittest.TestCase):
         self.refuses("a whole commit ID", "--ref", COMMIT[:12], "--sha256", digest, **site)
         found = archive.Archive(target, self.dir / f"labrack-{COMMIT}")
         self.assertEqual((found.release, found.strip), (f"v0.0.0-archive-{digest[:12]}", 1))
+        with patch.dict(os.environ, self.env):  # the node has the same archive, unpacked without that directory
+            there = ssh.SSH("node")
+            directory = Path(there.open(target, digest, found.strip))
+            again = archive.Archive(directory / "archive", directory / "tree")
+            self.assertEqual((again.release, again.strip), (found.release, found.strip))
+            self.assertTrue(there.close(str(directory)))
 
     def test_files_there_and_back(self):
         digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()

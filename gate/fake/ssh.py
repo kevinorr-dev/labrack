@@ -4,7 +4,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from fake.proxmox import Proxmox
+from fake.proxmox import Proxmox, unpack
 from node import Failure, archive, cli, jobs
 
 
@@ -26,7 +26,10 @@ class SSH:
         directory = tempfile.mkdtemp(prefix="labrack-fake-")
         self.open_directories.append(directory)
         shutil.copy(file, f"{directory}/archive")
-        shutil.copytree(Path(file).parent / "tree", f"{directory}/tree")
+        for name, content in unpack(Path(file).read_bytes(), strip).items():
+            path = Path(directory, "tree", name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
         return directory
 
     def put(self, directory, name, source):

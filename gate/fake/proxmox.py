@@ -1,8 +1,10 @@
 """proxmox.Proxmox without Proxmox: the nodes of a cluster, their storages and guests, and `rack` in each guest."""
 import copy
 import hashlib
+import io
 import itertools
 import json
+import tarfile
 
 from node import Failure, up, worker
 
@@ -76,6 +78,13 @@ def app(name="mailpit", instance="default", **more):
     return {"app": name, "instance": instance, "app_version": None, "status": "installed", "engine_release": "v0.1.0",
             "pending_operation": None, "ports": {"http": {"port": 8025, "scheme": "http"},
                                                  "smtp": {"port": 1025, "scheme": "smtp"}}, **more}
+
+
+def unpack(archive, strip):
+    """The files of a .tar.gz as {name: content}, as `tar --strip-components` names them."""
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        found = {"/".join(entry.name.split("/")[strip:]): tar.extractfile(entry).read() for entry in tar if entry.isfile()}
+    return {name: content for name, content in found.items() if name}
 
 
 class Proxmox:
@@ -211,7 +220,11 @@ class Proxmox:
             return int(command[-1] not in guest.files), b""
         elif command[0] == "sha256sum":
             return 0, f"{hashlib.sha256(guest.files[command[1]]).hexdigest()}  {command[1]}\n".encode()
-        elif command[0] == "rm" or "rm -f" in command[2] and command[2] != up.ENGINE:
+        elif command[:3] == ["sh", "-c", up.ENGINE]:
+            packed, _, strip = command[4:]
+            if not {"bin/rack", "bin/rack-engine"} <= set(unpack(guest.files.pop(packed), int(strip))):
+                return 1, b"chmod: cannot access bin/rack"
+        elif command[0] == "rm" or "rm -f" in command[2]:
             guest.files.pop(command[-1], None)
         elif command[0] == "timeout":
             return 0, b"running\n"

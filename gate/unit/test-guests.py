@@ -1,4 +1,6 @@
 """Which guests labrack touches, and what it makes a new one of."""
+import shutil
+
 from fake.proxmox import NEWEST, Proxmox
 from node import Failure, guests, notes, up
 from unit.cluster import Case
@@ -54,6 +56,17 @@ class Up(Case):
                 self.assertEqual(guest.ran, ["install --app mailpit --instance two"])
                 self.assertIn(notes.START, guest.config["description"])
                 self.assertIn("guest 101 is ready at 192.0.2.10", said)
+
+    def test_an_archive_with_a_directory_around_it(self):
+        """As GitHub's of a commit, which is unpacked again on each node and in the guest."""
+        shutil.rmtree(self.work)
+        self.unpacked("labrack-0123")
+        for host in ((), HOST):
+            for node in ("one", "two"):
+                with self.subTest(host, node=node):
+                    self.cluster.guests.clear()
+                    self.labrack("up", "mailpit", "--node", node, *host)
+                    self.assertEqual(self.cluster.guests[100].ran, ["install --app mailpit --instance default"])
 
     def test_two_guests_with_one_name(self):
         self.labrack("up", "mailpit", "--name", "same")

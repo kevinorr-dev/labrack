@@ -1,6 +1,7 @@
 """The release archive: which release it is, and what is in it."""
 import hashlib
 import re
+import tarfile
 
 from . import Failure
 
@@ -23,8 +24,15 @@ class Archive:
 
     @property
     def strip(self):
-        """How many directories are around the tree inside the archive: GitHub's own archives have one."""
-        return 0 if self.tree.name == "tree" else 1
+        """How many directories are around the tree inside the archive: GitHub's own archives have one.
+
+        Only the archive tells, because on another machine it was unpacked without them.
+        """
+        with tarfile.open(self.file) as tar:
+            found = [name.count("/") - 1 for name in tar.getnames() if f"/{name}".endswith("/node/__main__.py")]
+        if not found:
+            raise Failure("the archive holds no node/")
+        return min(found)
 
     @property
     def release(self):
