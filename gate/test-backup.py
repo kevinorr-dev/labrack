@@ -240,8 +240,8 @@ class Backup(harness.GuestCase):
         self.two()
         output = self.guest.root / "mine.tar.zst"
         for _ in range(3):
-            runs = [subprocess.Popen([str(self.guest.shim), "backup", "--app", "mailpit", "--instance", name, "--output",
-                                      str(output)], env=self.guest.env, stdout=subprocess.PIPE, text=True,
+            command = [str(self.guest.shim), "backup", "--app", "mailpit", "--output", str(output), "--instance"]
+            runs = [subprocess.Popen([*command, name], env=self.guest.env, stdout=subprocess.PIPE, text=True,
                                      stderr=subprocess.STDOUT) for name in ("default", "two")]
             outputs = [run.communicate()[0] for run in runs]
             self.assertEqual(sorted(run.returncode for run in runs), [0, 1], outputs)
