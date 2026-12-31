@@ -43,6 +43,17 @@ class Resolve(harness.unittest.TestCase):
         self.upstream.image("v1.0.0")
         self.assertEqual(self.app()["ignored_tags"], ["nightly"])
 
+    def test_only_semver_numbers_make_a_version(self):
+        invalid = ["v09.0.0", "v9.01.0", "v9.0.00", "v\u0669.0.0", "v9.0.0-01", "v9.0", "v9.0.0.1", "v9.0.0-", "V9.0.0"]
+        self.assertEqual(resolve.newest(["v1.0.0", *invalid, "v0.10.0"], "probe"), ("v1.0.0", sorted(invalid)))
+        for tag in ("v0.0.0", "10.20.30", "v1.0.0+001", "v1.0.0-0", "v1.0.0-0a.x-y.10+b.01"):
+            self.assertIsNotNone(versions.semver(tag), tag)
+        self.upstream.releases("axllent/mailpit", ["v1.0.0", "v09.0.0"])
+        self.upstream.image("v1.0.0")
+        self.assertEqual((self.app()["app_version"], self.app()["ignored_tags"]), ("v1.0.0", ["v09.0.0"]))
+        self.upstream.releases("axllent/mailpit", ["v09.0.0"])
+        self.refuses("has no stable release")
+
     def test_never_falls_back_to_an_older_version(self):
         self.upstream.releases("axllent/mailpit", ["v1.0.0", "v2.0.0"])
         self.upstream.image("v1.0.0")

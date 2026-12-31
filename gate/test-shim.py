@@ -78,6 +78,11 @@ class Shim(unittest.TestCase):
         self.state(app="notes")
         self.goes_to("v0.10.0-rc.10:prepare", "prepare")
 
+    def test_an_engine_whose_name_is_no_version_is_not_the_newest(self):
+        for release in ("v0.10.0", "v09.0.0", "v9.00.0", "v9.0.0-01", "v9.0"):
+            self.engine(release)
+        self.goes_to("v0.10.0:install --app mailpit", "install", "--app", "mailpit")
+
     def test_refuses_a_state_it_cannot_trust(self):
         self.state(schema_version=2)
         self.refuses("schema_version 2", "update")

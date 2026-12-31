@@ -57,8 +57,10 @@ def engine_of(app, instance):
 def newest_engine():
     """For a command about no installed instance: the highest release that is unpacked here."""
     def key(name):
-        part = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
-        match = re.fullmatch(rf"v?(\d+)\.(\d+)\.(\d+)(?:-({part}))?(?:\+{part})?", name)
+        number = r"(?:0|[1-9][0-9]*)"
+        pre = rf"(?:{number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+        match = re.fullmatch(rf"v?({number})\.({number})\.({number})(?:-({pre}(?:\.{pre})*))?"
+                             r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", name)
         if not match:
             return (0,), name
         pre = [(0, int(item), "") if item.isdigit() else (1, 0, item)
