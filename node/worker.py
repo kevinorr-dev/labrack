@@ -132,7 +132,13 @@ def statuses(pve, vmid, environ=None):
         if code == 0:
             return notes.parse(output)
         if code == 127:
-            return []
+            # A missing rack can mean a broken installation. Only a guest without its
+            # installation directory can be treated as never set up.
+            probe, path, detail = pve.exec(vmid, ["find", "/opt", "-maxdepth", "1", "-name", "labrack"])
+            if probe == 0 and not path:
+                return []
+            error = detail or error or "rack status exited 127"
+            break
         if ready:
             break
         if run(pve, vmid, ["prepare"], environ):

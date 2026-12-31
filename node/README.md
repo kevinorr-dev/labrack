@@ -31,7 +31,9 @@ then on it stays, and `labrack resume --vmid <id>` finishes it.
 
 `remove` first copies a final backup to `~/.local/share/labrack/backups/` on the caller's machine and compares its
 SHA-256 with that of the bundle `rack` verified. Without that nothing is removed, unless `--no-backup` was given.
-`--destroy-guest` refuses while the guest has another app instance.
+`--destroy-guest` refuses while the guest has another app instance. If `rack` is missing, cleanup of a guest that
+was never set up requires a successful check that `/opt/labrack` is absent. If it exists, restore the guest's
+`/usr/local/bin/rack` before retrying, even with `--no-backup`.
 
 ## Settings
 

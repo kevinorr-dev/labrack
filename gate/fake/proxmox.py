@@ -182,7 +182,11 @@ class Proxmox:
         return code, output, ""
 
     def _run(self, guest, command):
+        if command[0] == "find":
+            return guest.goes_wrong.get("find", 0), b"/opt/labrack\n" if guest.apps else b""
         if command[:2] == [worker.RACK, "status"]:
+            if "status" in guest.goes_wrong:
+                return guest.goes_wrong["status"], b""
             if not guest.apps and guest.status is None:
                 return 127, b""
             lines = "".join(json.dumps(item) + "\n" for item in guest.apps.values()).encode()

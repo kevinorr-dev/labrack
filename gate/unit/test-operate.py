@@ -86,7 +86,10 @@ class Operate(Case):
         self.refuses("by hand", "resume", "--vmid", "100")
 
     def test_a_guest_that_was_never_set_up(self):
-        self.cluster.add(101, version=None)
+        empty = self.cluster.add(101, version=None)
+        empty.goes_wrong["find"] = 1
+        self.refuses("could not say", "remove", "--vmid", "101", "--destroy-guest")
+        del empty.goes_wrong["find"]
         self.refuses("never set up; .*--destroy-guest", "resume", "--vmid", "101")
         self.labrack("remove", "--vmid", "101", "--destroy-guest")
         self.assertNotIn(101, self.cluster.guests)
@@ -137,6 +140,11 @@ class Operate(Case):
                 path.unlink()
 
     def test_without_a_verified_backup_nothing_is_removed(self):
+        self.guest.goes_wrong["status"] = 127
+        self.refuses("could not say", *DESTROY)
+        self.refuses("could not say", *DESTROY, "--no-backup")
+        del self.guest.goes_wrong["status"]
+
         def damaged(target):
             connection = SSH(self.cluster, target)
             connection.damage = lambda content: content[:-1]
