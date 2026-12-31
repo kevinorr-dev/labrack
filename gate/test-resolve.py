@@ -203,6 +203,14 @@ class Resolve(harness.unittest.TestCase):
         publish(*(("notes", version, a) for version in shuffled), ("notes-extra", "9:9-9", b))
         found = self.app(source, component)
         self.assertEqual(found["app_version"], "1:0.5-1")
+        for version in ("2-", "2:", ":2", "2:-1", "-1", "2-1:1", "x:2", "2_1", "2-1_1", "v2", "2 1", "2147483648:1",
+                        "\u0662", "2-\u0662", ""):
+            with self.subTest(version):  # what `dpkg --validate-version` refuses, next to versions that are fine
+                self.assertRaises(ValueError, versions.debian_compare, version, "1")
+                publish(("notes", "1", a), ("notes", version, a))
+                self.refuses("package notes is malformed: not a Debian version", upstream=source, components=component)
+        for version in ("1:1:2-3", "1-2-3", "1.0-~", "0", "2147483647:1", "1.0~~-0"):
+            self.assertEqual(versions.debian_compare(version, version), 0)
         self.assertEqual(found["artifacts"]["notes"], {
             "type": "deb", "package": "notes", "version": "1:0.5-1", "sha256": a})
         self.assertEqual(found["download_size"], 9)

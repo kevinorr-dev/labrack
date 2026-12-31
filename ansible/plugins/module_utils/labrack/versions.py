@@ -50,13 +50,14 @@ def _compare_part(a, b):
 def debian_compare(a, b):
     """-1, 0 or 1, as `dpkg --compare-versions` orders them."""
     def split(text):
-        epoch, colon, rest = text.partition(":")
-        if not colon:
-            epoch, rest = "0", text
-        if not re.fullmatch(r"[0-9]+", epoch) or not rest or not re.fullmatch(r"[0-9A-Za-z.+~:-]+", rest):
+        # What `dpkg --validate-version` accepts without a warning, but for a "+" before the epoch. The first colon ends
+        # the epoch and the last hyphen starts the revision, and what either sets apart can't be empty.
+        epoch, rest = text.split(":", 1) if ":" in text else ("0", text)
+        upstream, revision = rest.rsplit("-", 1) if "-" in rest else (rest, "0")
+        if not (re.fullmatch(r"[0-9]+", epoch) and int(epoch) < 2**31
+                and re.fullmatch(r"[0-9][0-9A-Za-z.+~:-]*", upstream) and re.fullmatch(r"[0-9A-Za-z.+~]+", revision)):
             raise ValueError(f"not a Debian version: {text!r}")
-        upstream, dash, revision = rest.rpartition("-")
-        return int(epoch), upstream if dash else rest, revision if dash else ""
+        return int(epoch), upstream, revision
 
     one, two = split(a), split(b)
     if one[0] != two[0]:
