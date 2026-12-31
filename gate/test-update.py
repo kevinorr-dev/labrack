@@ -73,6 +73,42 @@ class Update(harness.GuestCase):
         self.assertEqual(self.guest.bundles(), [])
         self.serves("v1.0.0", "before")
 
+    def test_twice_the_backup_and_images_have_to_fit(self):
+        """To the byte, in `--check` and in the update itself, with and without a new engine."""
+        image = 7_000_000
+        self.install("v1.0.0")
+        self.guest.send("before")
+        self.guest.publish("v2.0.0", "v1.0.0", size=image - 1)
+        release = self.upstream.engine("v0.2.0")
+        self.upstream.releases("kevinorr-dev/labrack", [release])
+        (self.guest.dir() / "data/mail/attachment").write_bytes(b"x" * 3_000_000)
+        self.guest.run("docker", "stop", "labrack-mailpit-default-mailpit-1")  # so that its database stands still
+        engine = self.engine()
+        data = engine.bundle.tree_size(self.guest.dir() / "data")
+        self.assertGreater(data, 3_000_000)
+        usage, asked = engine.shutil.disk_usage, []
+
+        def update(free, *flags):
+            """Run it with that many bytes free on the guest's disk."""
+            def controlled(path):
+                asked.append(path)
+                return usage(path)._replace(free=free)
+            with harness.unittest.mock.patch.object(engine.shutil, "disk_usage", controlled):
+                self.command(engine, "update", *flags)
+        before, containers = self.guest.state(), self.guest.containers()
+        app, both = 2 * (data + image), 2 * (data + image + release["assets"][0]["size"])
+        for need, flags in ((app, ["--app-only", "--check"]), (both, ["--check"]), (app, ["--app-only"])):
+            with self.subTest(flags):
+                with self.assertRaisesRegex(engine.Failure, f"{(need - 1) >> 20} MiB free, and .* MiB is needed"):
+                    update(need - 1, *flags)
+                self.assertEqual((self.guest.state(), self.guest.containers()), (before, containers))
+                self.assertEqual(self.guest.bundles(), [])
+                asked.clear()
+                update(need, *flags)
+                self.assertTrue(asked)
+        self.serves("v2.0.0", "before")
+        self.settled("v2.0.0")
+
     def test_a_failed_first_install_changes_nothing(self):
         self.upstream.releases("axllent/mailpit", ["v1.0.0"])
         self.fails(self.guest.rack("install", "--app", "mailpit"), "has no tag v1.0.0")
