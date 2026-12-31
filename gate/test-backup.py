@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """`rack backup` and `rack remove`: what a bundle holds, what a failure leaves, and what a removal keeps."""
+import contextlib
 import errno
 import json
 import os
@@ -196,7 +197,8 @@ class Backup(harness.GuestCase):
                 for cut_off in (False, True):  # recovery itself, after it has dealt with the files
                     with self.subTest(act.__name__, links=links, cut_off=cut_off):
                         theirs = []
-                        after_files = patch(engine.shutil, "rmtree", side_effect=Killed if cut_off else None)
+                        after_files = patch(engine.Instance, "give_up", side_effect=Killed) if cut_off \
+                            else contextlib.nullcontext()
                         with patch(engine.place, "publish", act), after_files, \
                                 patch(engine.os, "link", os.link if links else no_links), \
                                 self.assertRaises((engine.Failure, Killed)):
