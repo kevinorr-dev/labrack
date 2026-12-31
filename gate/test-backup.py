@@ -260,6 +260,29 @@ class Backup(harness.GuestCase):
         self.ok(self.guest.rack("backup"))  # the next one takes what was left
         self.settled("v1.0.0")
 
+    def test_an_app_that_was_never_installed_makes_no_bundle(self):
+        """Its bundle would name no version, so no restore could take it. An app that was removed still has one."""
+        self.guest.publish("v1.0.0")
+        self.guest.settings()
+        self.guest.set("broken", ["v1.0.0"])
+        self.fails(self.guest.rack("install", "--app", "mailpit"), "its containers were removed")
+        (self.guest.dir() / "data/mail/kept").write_text("mine")
+        state, output = self.guest.state(), self.guest.root / "mine.tar.zst"
+        for flags in ([], ["--check"], ["--output", output], ["--output", output, "--check"], ["--stop"]):
+            self.fails(self.guest.rack("backup", *flags), "was never installed", "run `rack install`")
+            self.assertEqual((self.guest.state(), self.guest.bundles(), output.exists()), (state, [], False))
+        self.guest.set("broken", [])
+        self.install("v1.0.0", "two")
+        self.ok(self.guest.rack("backup", "--app", "mailpit", "--instance", "two", "--output", output))
+        self.ok(self.guest.rack("remove", "--app", "mailpit", "--instance", "two", "--purge-data"))  # it has the ports
+        self.ok(self.guest.rack("restore", output))  # it still saves the data that no manual backup would
+        [saved] = self.guest.bundles("pre-restore-*")
+        self.assertEqual(harness.unbundled(saved)["data/mail/kept"], b"mine")
+        self.assertFalse((self.guest.dir() / "data/mail/kept").exists())
+        self.ok(self.guest.rack("remove"))
+        self.ok(self.guest.rack("backup", "--output", f"{output}.2"))
+        self.ok(self.guest.rack("restore", f"{output}.2"))
+
     def test_interrupted_while_the_app_is_stopped(self):
         self.ready()
         output = self.guest.root / "mine.tar.zst"

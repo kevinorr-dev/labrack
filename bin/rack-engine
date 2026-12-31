@@ -727,6 +727,9 @@ def backup(inst, args):
         settle(inst)
         if inst.state is None:
             raise Failure(f"no app instance {inst.label}")
+    if not inst.state.get("app_version") or not inst.state.get("artifacts"):
+        raise Failure(f"{inst.label} was never installed, so a backup of it would name no version to restore; "
+                      "run `rack install` first")
     manifest, _ = manifests.load(ENGINE, inst.app)
     external = manifests.mounts(manifest, manifests.settings(manifest, inst.dir / "settings.yml"))
     if not inst.data.is_dir():
@@ -758,7 +761,7 @@ def backup(inst, args):
     if args.output and shutil.disk_usage(final.parent).free < size:
         raise Failure(f"{final.parent} has less than the {(size >> 20) + 1} MiB free that this can take")
     if args.check:
-        print(f"backup: {inst.label}, {inst.state.get('app_version') or 'no version'}, {size} bytes "
+        print(f"backup: {inst.label}, {inst.state['app_version']}, {size} bytes "
               f"before compression, to {final.parent}")
         return
     running = containers.running(inst.project)
