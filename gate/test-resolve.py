@@ -123,6 +123,43 @@ class Resolve(harness.unittest.TestCase):
                           Docker_Content_Digest="sha256:" + "0" * 64)
         self.refuses("conflicting metadata", "the registry says")
 
+    def test_a_key_that_is_given_twice(self):
+        """At every depth of every answer, and in either order: only one of the two values would be read."""
+        repository, release = "kevinorr-dev/labrack", self.upstream.engine("v2.0.0")
+        release["assets"][0]["digest"] = "sha256:" + harness.hashlib.sha256(
+            self.upstream.answers["/v2.0.0/labrack-v2.0.0.tar.gz"][2]).hexdigest()
+        self.upstream.releases(repository, [release])
+        self.upstream.releases("axllent/mailpit", ["v2.0.0"])
+        self.upstream.image("v2.0.0", platforms=["linux/amd64"])
+        self.app()
+        seen, answers = set(), dict(self.upstream.answers)
+
+        def change(path, body):
+            """Serve another body there, or, when the path is its digest, at its own. Returns the path."""
+            new, (start, _, old) = self.upstream.put(path, body), path.partition("sha256:")
+            if not old:
+                return path
+            for parent, answer in list(self.upstream.answers.items()):
+                if parent.startswith("/v2/") and old.encode() in answer[2]:
+                    change(parent, answer[2].replace(b"sha256:" + old.encode(), new.encode()))
+            self.upstream.put(start + new, body)
+            return start + new
+        for path in [path for path, answer in self.upstream.answers.items() if answer[2][:1] in b"[{"]:
+            text = answers[path][2]
+            for match in harness.re.finditer(rb'"(\w+)": ("[^"]*"|\d+|true|false)', text):
+                key = match[1].decode()
+                seen.add(key)
+                for pair in ((match[0], b'"%s": "other"' % match[1]), (b'"%s": "other"' % match[1], match[0])):
+                    with self.subTest(path, pair=pair):
+                        self.upstream.answers = dict(answers)
+                        where = change(path, text[:match.start()] + b", ".join(pair) + text[match.end():])
+                        with self.assertRaises(Failure) as caught:
+                            self.app()
+                            resolve.engine(repository)
+                        self.assertEqual(str(caught.exception), f"{self.upstream.url}{where}: conflicting metadata: "
+                                                                f"{key!r} is given twice in one object")
+        self.assertLessEqual({"tag_name", "draft", "name", "size", "digest", "architecture", "token"}, seen)
+
     def test_a_release_that_changes_its_tag(self):
         """One release ID with two tags, on two pages or on one, in either order, whatever else is newest."""
         release, other = {"tag_name": "v2.0.0", "id": 13}, {"tag_name": "v1.0.0", "id": 13}

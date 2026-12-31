@@ -60,8 +60,16 @@ def get(url, headers=None):
 
 
 def parse(url, body):
+    """The JSON in an answer. It would keep only the last value of a key that an object has twice."""
+    def unique(pairs):
+        found = {}
+        for key, value in pairs:
+            if key in found:
+                raise Failure(f"{url}: conflicting metadata: {key!r} is given twice in one object")
+            found[key] = value
+        return found
     try:
-        return json.loads(body)
+        return json.loads(body, object_pairs_hook=unique)
     except ValueError as error:
         raise Failure(f"{url}: the answer is not JSON: {error}") from None
 
