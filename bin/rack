@@ -5,6 +5,7 @@ Installed as /usr/local/bin/rack. It knows only where state.json is and how to r
 `engine_release` from it, so it outlives any engine. Run `rack --help` for the commands.
 """
 import ast
+import fcntl
 import json
 import os
 import re
@@ -90,30 +91,34 @@ def constants(path):
 
 
 def update_self(release):
-    """Take the engine's shim when it is newer and still reads every state this one does."""
+    """Take the engine's shim when it is newer than the installed one and still reads every state that one does."""
     me = Path(__file__).resolve()
     theirs = OPT / "engine" / release / "bin/rack"
     if (OPT / "engine").resolve() in me.parents:
         return
     try:
-        version, schemas = constants(theirs)
-        if version <= SHIM_VERSION or not schemas >= set(SCHEMA_VERSIONS):
-            return
-        temp = me.with_name(f".{me.name}.{os.getpid()}")
+        directory = os.open(me.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            with open(temp, "wb") as file:
-                file.write(theirs.read_bytes())
-                file.flush()
-                os.fchmod(file.fileno(), 0o755)
-                os.fsync(file.fileno())
-            os.replace(temp, me)
-            directory = os.open(me.parent, os.O_RDONLY | os.O_DIRECTORY)
+            # Another rack, or an engine's update_shim(), may have replaced this file since it was loaded. Every writer
+            # holds this lock on the directory from reading what is installed to replacing it.
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            version, schemas = constants(theirs)
+            installed, readable = constants(me)
+            if version <= installed or not schemas >= readable:
+                return
+            temp = me.with_name(f".{me.name}.{os.getpid()}")
             try:
+                with open(temp, "wb") as file:
+                    file.write(theirs.read_bytes())
+                    file.flush()
+                    os.fchmod(file.fileno(), 0o755)
+                    os.fsync(file.fileno())
+                os.replace(temp, me)
                 os.fsync(directory)
             finally:
-                os.close(directory)
+                temp.unlink(missing_ok=True)
         finally:
-            temp.unlink(missing_ok=True)
+            os.close(directory)
     except (OSError, ValueError, KeyError, SyntaxError, TypeError) as error:
         print(f"rack: warning: {me} was not updated from engine {release}: {error}", file=sys.stderr)
 

@@ -67,29 +67,33 @@ def _shim_constants(path):
 
 
 def update_shim(engine):
-    """Replace /usr/local/bin/rack when engine's shim is newer and still reads every state the current one does."""
+    """Replace /usr/local/bin/rack when engine's shim is newer and still reads every state the current one does.
+
+    Every writer, which bin/rack is too, holds the lock on its directory from reading the current one to replacing it.
+    """
     shim = paths.PREFIX / "usr/local/bin/rack"
     theirs = engine / "bin/rack"
     if not shim.is_file() or paths.ENGINES.resolve() in shim.resolve().parents:
         return
+    target = shim.resolve()
     try:
-        cur_version, cur_schemas = _shim_constants(shim)
-        new_version, new_schemas = _shim_constants(theirs)
-        if new_version <= cur_version or not new_schemas >= cur_schemas:
-            return
-        target = shim.resolve()
-        temp = target.with_name(f".{target.name}.{os.getpid()}")
-        try:
-            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o755)
-            with open(fd, "wb") as file:
-                file.write(theirs.read_bytes())
-                file.flush()
-                os.fchmod(fd, 0o755)
-                os.fsync(fd)
-            os.replace(temp, target)
-            state.sync_dir(target.parent)
-        finally:
-            temp.unlink(missing_ok=True)
+        with state.locked(target.parent):
+            cur_version, cur_schemas = _shim_constants(target)
+            new_version, new_schemas = _shim_constants(theirs)
+            if new_version <= cur_version or not new_schemas >= cur_schemas:
+                return
+            temp = target.with_name(f".{target.name}.{os.getpid()}")
+            try:
+                fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o755)
+                with open(fd, "wb") as file:
+                    file.write(theirs.read_bytes())
+                    file.flush()
+                    os.fchmod(fd, 0o755)
+                    os.fsync(fd)
+                os.replace(temp, target)
+                state.sync_dir(target.parent)
+            finally:
+                temp.unlink(missing_ok=True)
     except (OSError, ValueError, KeyError, SyntaxError, TypeError) as error:
         print(f"rack: warning: {shim} was not updated from engine {engine.name}: {error}", file=sys.stderr)
 

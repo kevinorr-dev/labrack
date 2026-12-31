@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
 """bin/rack: which engine it hands a command to, and how it updates itself. The engines here are shell scripts."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
-SHIM = Path(__file__).resolve().parent.parent / "bin/rack"
+ROOT = Path(__file__).resolve().parent.parent
+SHIM = ROOT / "bin/rack"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "ansible/plugins/module_utils"))
+from labrack import engines  # noqa: E402
 
 
 class Shim(unittest.TestCase):
@@ -127,6 +136,49 @@ class Shim(unittest.TestCase):
         self.assertEqual(self.rack.stat().st_mode & 0o777, 0o755)
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["opt", "rack"])
         self.goes_to("v4.0.0:update --app mailpit --instance default", "update")
+
+    def writers(self):
+        """The two that replace the shim, as {name: function(release)}: both loaded while version 1 was installed."""
+        installed = self.root / "usr/local/bin/rack"
+        installed.parent.mkdir(parents=True)
+        shutil.move(self.rack, installed)
+        self.rack = installed
+        self.enterContext(unittest.mock.patch.dict(os.environ, {"LABRACK_PREFIX": str(self.root)}))
+        spec = importlib.util.spec_from_loader("rack", importlib.machinery.SourceFileLoader("rack", str(installed)))
+        shim = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shim)
+        for name, value in (("PREFIX", self.root), ("ENGINES", self.opt / "engine")):
+            self.enterContext(unittest.mock.patch.object(engines.paths, name, value))
+        return {"rack": shim.update_self, "rack-engine": lambda name: engines.update_shim(self.opt / "engine" / name)}
+
+    def test_a_late_writer_keeps_a_newer_shim(self):
+        original, newer = self.rack.read_text(), self.shim(3, (1, 2))
+        self.engine("v2.0.0", self.shim(2, (1, 2)))
+        self.engine("v3.0.0", newer)
+        self.engine("v4.0.0", self.shim(4, (1,)))  # newer still, but it can't read all that version 3 can
+        for name, write in self.writers().items():
+            with self.subTest(name):
+                self.rack.write_text(original)
+                for release in ("v3.0.0", "v2.0.0", "v4.0.0"):
+                    write(release)
+                    self.assertEqual(self.rack.read_text(), newer, release)
+
+    def test_writers_take_turns(self):
+        """One that comes while another holds the directory waits, and then goes by what is installed by then."""
+        original, newer = self.rack.read_text(), self.shim(3, (1,))
+        self.engine("v2.0.0", self.shim(2, (1,)))
+        for name, write in self.writers().items():
+            with self.subTest(name):
+                self.rack.write_text(original)
+                with engines.state.locked(self.rack.parent):
+                    late = threading.Thread(target=write, args=["v2.0.0"])
+                    late.start()
+                    late.join(0.5)
+                    self.assertTrue(late.is_alive())
+                    self.assertEqual(self.rack.read_text(), original)
+                    self.rack.write_text(newer)
+                late.join()
+                self.assertEqual(self.rack.read_text(), newer)
 
     def test_an_unreadable_newer_shim_is_a_warning(self):
         self.engine("v4.0.0", "not python (")
