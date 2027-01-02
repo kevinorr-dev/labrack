@@ -152,7 +152,8 @@ class Release(unittest.TestCase):
         shutil.copytree(ROOT / "ansible/roles/email-testing/mailpit", source / "ansible/roles/email-testing/mailpit")
         manifest = source / "ansible/roles/email-testing/mailpit/apps/mailpit.yml"
         original = manifest.read_text()
-        manifest.write_text(original.replace("summary: ", "summary: Released "))
+        # A key that this checkout's rules don't know, as a release from before a change of them has
+        manifest.write_text(original.replace("summary: ", "summary: Released ") + "retired_key: 1\n")
         for words in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit",
                                                    "-qm", "released"]):
             subprocess.run(["git", "-C", source, *words], check=True)
@@ -167,3 +168,10 @@ class Release(unittest.TestCase):
         self.assertEqual([app["id"] for app in found], ["mailpit"])
         self.assertTrue(found[0]["summary"].startswith("Released "))
         self.assertRaises(subprocess.CalledProcessError, generate.apps_of, checkout, "v9.9.9")
+        # A full clone that lacks the tag fetches it and stays full
+        full = work / "full"
+        subprocess.run(["git", "clone", "-q", "--no-tags", source.as_uri(), full], check=True)
+        generate.apps_of(full, "v0.1.0")
+        shallow = subprocess.run(["git", "-C", full, "rev-parse", "--is-shallow-repository"], capture_output=True,
+                                 text=True, check=True)
+        self.assertEqual(shallow.stdout.strip(), "false")

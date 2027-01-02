@@ -41,10 +41,13 @@ pre {{ background: #8882; padding: .75rem; white-space: pre-wrap; overflow-wrap:
 
 
 def apps(root):
-    """Each app of a checkout, by ID."""
+    """Each app of a checkout, by ID.
+
+    A release's manifests are not validated again: this checkout's rules can be newer than theirs.
+    """
     found = []
     for path in sorted(root.glob(MANIFESTS), key=lambda path: path.stem):
-        data, role = manifest.load(root, path.stem)
+        data, role = manifest.load_yaml(path), path.parent.parent
         found.append({"id": path.stem, "name": data["name"], "summary": data["summary"], "homepage": data["homepage"],
                       "category": role.parent.name,
                       "ports": {name: data["settings"][port["setting"]]["default"]
@@ -58,7 +61,10 @@ def apps_of(root, tag):
     git = ["git", "-C", root]
     found = subprocess.run([*git, "show-ref", "--verify", "--quiet", ref])
     if found.returncode == 1:  # a release may have been published after checkout
-        subprocess.run([*git, "fetch", "--no-tags", "--depth=1", "origin", f"{ref}:{ref}"], check=True)
+        shallow = subprocess.run([*git, "rev-parse", "--is-shallow-repository"], capture_output=True, text=True,
+                                 check=True).stdout.strip() == "true"
+        depth = ["--depth=1"] if shallow else []  # a depth would cut the history of a full clone
+        subprocess.run([*git, "fetch", "--no-tags", *depth, "origin", f"{ref}:{ref}"], check=True)
     else:
         found.check_returncode()
     archived = subprocess.run([*git, "archive", "--format=tar", ref, "ansible/roles"],

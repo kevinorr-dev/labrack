@@ -38,7 +38,8 @@ GitHub doesn't let a workflow's token tag a commit whose `.github/workflows/` di
 an RC from after their last change.
 
 If uploading a release fails, rerun the release job with the same inputs. The draft keeps its confirmed uploads, and
-the retry completes missing uploads before publishing.
+the retry completes missing uploads before publishing. An empty `candidate` means the newest RC at the time of the run,
+so if one was published since, start a new run and give the failed run's `candidate` and `version`.
 
 Only a production release deploys the catalog site, from the newest production release's tag. When only the site job
 fails, re-run the failed job: it deploys the site without publishing a release.

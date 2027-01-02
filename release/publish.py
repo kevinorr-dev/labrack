@@ -79,7 +79,8 @@ def publish(api, releases, tag, commit, assets, prerelease):
     try:
         draft = next((release for release in releases if release["draft"] and release["tag_name"] == tag), None)
         if draft and (draft["target_commitish"] != commit or draft["prerelease"] != prerelease):
-            raise ValueError(f"draft {tag} already targets {draft['target_commitish']} with different release inputs")
+            raise ValueError(f"draft {tag} already targets {draft['target_commitish']} with different release inputs: "
+                             "run again with the candidate of that commit, or delete the draft")
         if draft is None:
             draft = api.create({**fields, "draft": True})
         attach(api, draft, assets)
