@@ -34,7 +34,10 @@ with open(os.environ["LOG"], "a") as log:
 if os.environ.get("BROKEN"):
     sys.exit("gh: Bad credentials (HTTP 401)")
 if "--paginate" in sys.argv:
-    print("[[]]")
+    if "releases" in sys.argv[2]:
+        print(json.dumps([json.loads(os.environ.get("RELEASES", "[]"))]))
+    else:
+        print(json.dumps([json.loads(os.environ.get("TAGS", "[]"))]))
 elif "?name=" in sys.argv[2]:
     digest = hashlib.sha256(Path(sys.argv[-1]).read_bytes()).hexdigest()
     print(json.dumps({"state": "uploaded", "digest": "sha256:" + digest}))
@@ -96,6 +99,8 @@ class Release(unittest.TestCase):
         (work / "gh").write_text(GH)
         (work / "gh").chmod(0o755)
         env = {**os.environ, "PATH": f"{work}:{os.environ['PATH']}", "LOG": str(work / "log")}
+        head = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
 
         def run(*command, **more):
             (work / "log").write_text("")
@@ -107,13 +112,34 @@ class Release(unittest.TestCase):
         uploads = [words[0].partition("?name=")[2] for words, _ in calls if "?name=" in words[0]]
         self.assertEqual(uploads, [NAME, "labrack", "SHA256SUMS"])
         self.assertEqual(json.loads(calls[-1][1]), {"draft": False, "make_latest": "false"})
-        done, calls = run(ROOT / "release/publish.py", "production", "--version", "v0.1.0", "--ref", "0" * 40,
-                          "--tree", ROOT, GITHUB_REF="refs/heads/main")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertFalse(calls)
-        done, _ = run(ROOT / "site/generate.py", work / "site")
+        # Re-running rc for a commit that already has a published RC publishes nothing
+        existing_rc = json.dumps([{"tag_name": TAG, "target_commitish": head, "draft": False, "prerelease": True}])
+        done, calls = run(ROOT / "release/publish.py", "rc", RELEASES=existing_rc)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "already published"), done.stderr)
+        self.assertEqual(len(calls), 1)
+        # Planning a production release resolves defaults from the published RC
+        done, _ = run(ROOT / "release/publish.py", "plan", RELEASES=existing_rc, GITHUB_REF="refs/heads/main")
+        self.assertEqual((done.returncode, done.stdout.splitlines()),
+                         (0, ["candidate=v0.1.0-rc.1", "version=v0.1.0"]), done.stderr)
+        # Publishing a production release checks the candidate tag and uploads assets stamped with the production version
+        tested = work / "tested"
+        subprocess.run(["git", "clone", "-q", "--no-tags", "--depth=1", ROOT.as_uri(), tested], check=True)
+        subprocess.run(["git", "-C", tested, "tag", TAG], check=True)
+        done, calls = run(ROOT / "release/publish.py", "production", "--candidate", TAG, "--version", "v0.1.0",
+                          "--tree", tested, RELEASES=existing_rc, GITHUB_REF="refs/heads/main")
+        self.assertEqual((done.returncode, done.stdout.splitlines()[-1]), (0, "published v0.1.0"), done.stderr)
+        uploads = [words[0].partition("?name=")[2] for words, _ in calls if "?name=" in words[0]]
+        self.assertEqual(uploads, ["labrack-v0.1.0.tar.gz", "labrack", "SHA256SUMS"])
+        self.assertEqual(json.loads(calls[-1][1]), {"draft": False, "make_latest": "true"})
+        # Refuses when no published RC exists
+        done, calls = run(ROOT / "release/publish.py", "plan", GITHUB_REF="refs/heads/main")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("no published release candidate", done.stderr)
+        # Site with no production release produces catalog.json and index.html, no channels/
+        done, _ = run(ROOT / "site/generate.py", work / "site", RELEASES=existing_rc)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(json.loads((work / "site/channels/stable.json").read_text())["tag"], None)
+        self.assertEqual(json.loads((work / "site/catalog.json").read_text()), {"release": None, "apps": []})
+        self.assertFalse((work / "site/channels").exists())
         for command in ([ROOT / "release/publish.py", "rc"], [ROOT / "site/generate.py", work / "none"]):
             done, calls = run(*command, BROKEN="1")
             self.assertEqual((done.returncode, len(calls)), (1, 1), done.stdout)
@@ -123,15 +149,21 @@ class Release(unittest.TestCase):
     def test_the_apps_of_a_release(self):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         source = work / "source"
-        manifest = source / "ansible/roles/a/b/apps/mailpit.yml"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text("")
-        manifest.with_name("example.txt").write_text("")
+        shutil.copytree(ROOT / "ansible/roles/email-testing/mailpit", source / "ansible/roles/email-testing/mailpit")
+        manifest = source / "ansible/roles/email-testing/mailpit/apps/mailpit.yml"
+        original = manifest.read_text()
+        manifest.write_text(original.replace("summary: ", "summary: Released "))
         for words in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit",
-                                                   "-qm", "x"]):
+                                                   "-qm", "released"]):
+            subprocess.run(["git", "-C", source, *words], check=True)
+        subprocess.run(["git", "-C", source, "tag", "v0.1.0"], check=True)
+        # Change the manifest on main after the tag: apps_of must still read the tag's manifest
+        manifest.write_text(original.replace("summary: ", "summary: Main "))
+        for words in (["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "main"]):
             subprocess.run(["git", "-C", source, *words], check=True)
         checkout = work / "checkout"
         subprocess.run(["git", "clone", "-q", "--no-tags", "--depth=1", source.as_uri(), checkout], check=True)
-        subprocess.run(["git", "-C", source, "tag", TAG], check=True)
-        self.assertEqual(generate.released(checkout, TAG), {"mailpit"})
-        self.assertRaises(subprocess.CalledProcessError, generate.released, checkout, "v9.9.9")
+        found = generate.apps_of(checkout, "v0.1.0")
+        self.assertEqual([app["id"] for app in found], ["mailpit"])
+        self.assertTrue(found[0]["summary"].startswith("Released "))
+        self.assertRaises(subprocess.CalledProcessError, generate.apps_of, checkout, "v9.9.9")
