@@ -261,11 +261,11 @@ class Update(guest.GuestCase):
 
     # A new engine
 
-    def marked(self, change=lambda tree: None):
-        """A change to v0.2.0 by which its deployments can be told from those of v0.1.0."""
+    def marked(self, change=lambda tree: None, tag="v0.2.0"):
+        """A change to a new engine by which its deployments can be told from those of the prior one."""
         def both(tree):
             template = tree / guest.MAILPIT / "templates/docker-compose.yml.j2"
-            template.write_text(template.read_text().replace("MP_LABEL: ", "MP_ENGINE: v0.2.0\n      MP_LABEL: "))
+            template.write_text(template.read_text().replace("MP_LABEL: ", f"MP_ENGINE: {tag}\n      MP_LABEL: "))
             change(tree)
         return both
 
@@ -307,6 +307,73 @@ class Update(guest.GuestCase):
         self.assertEqual(self.deployed_by(), "v0.2.0")
         self.serves("v2.0.0", "before")
         self.settled("v2.0.0", engine="v0.2.0")
+
+    def test_update_without_production_engine_release(self):
+        self.start_over("v0.1.0-rc.2")
+        self.ready()
+        self.web.releases("kevinorr-dev/labrack", [
+            {"tag_name": "v0.1.0-rc.1", "prerelease": True},
+            {"tag_name": "v0.1.0-rc.2", "prerelease": True},
+        ])
+        before, containers = self.guest.tree(), self.guest.containers()
+        checked = self.ok(self.guest.rack("update", "--check"))
+        self.assertRegex(
+            checked,
+            r"^engine: v0\.1\.0-rc\.2 \(kept: no production release\)\n"
+            r"app: v1\.0\.0 \(\w{12}\) -> v2\.0\.0 \(\w{12}\)\n$",
+        )
+        self.assertEqual((self.guest.tree(), self.guest.containers()), (before, containers))
+        state = self.guest.state()
+        engine_only = self.ok(self.guest.rack("update", "--engine-only"))
+        self.assertIn("engine: v0.1.0-rc.2 (kept: no production release)", engine_only)
+        self.assertIn("up to date", engine_only)
+        self.assertEqual((self.guest.state(), self.guest.bundles(), self.guest.containers()), (state, [], containers))
+        self.serves("v1.0.0", "before")
+        updated = self.ok(self.guest.rack("update"))
+        self.assertIn("engine: v0.1.0-rc.2 (kept: no production release)", updated)
+        self.serves("v2.0.0", "before")
+        self.settled("v2.0.0", engine="v0.1.0-rc.2")
+        self.assertEqual(len(self.guest.bundles("pre-update-*")), 1)
+        self.assertEqual([path.name for path in self.guest.engine.parent.iterdir()], ["v0.1.0-rc.2"])
+
+    def test_update_moves_rc_engine_to_production_release(self):
+        self.start_over("v0.1.0-rc.2")
+        self.ready()
+        release = self.guest.publish_engine("v0.1.0", change=self.marked(tag="v0.1.0"))
+        self.web.releases("kevinorr-dev/labrack", [{"tag_name": "v0.1.0-rc.2", "prerelease": True}, release])
+        checked = self.ok(self.guest.rack("update", "--check"))
+        self.assertIn("engine: v0.1.0-rc.2 -> v0.1.0", checked)
+        updated = self.ok(self.guest.rack("update"))
+        self.assertIn("engine: v0.1.0-rc.2 -> v0.1.0", updated)
+        self.assertEqual(self.deployed_by(), "v0.1.0")
+        self.serves("v2.0.0", "before")
+        self.settled("v2.0.0", engine="v0.1.0")
+        self.assertEqual([path.name for path in self.guest.engine.parent.iterdir()], ["v0.1.0"])
+
+    def test_update_fails_when_engine_release_list_is_unreadable_or_malformed(self):
+        self.start_over("v0.1.0-rc.2")
+        self.ready()
+        state, containers = self.guest.state(), self.guest.containers()
+        path = "/repos/kevinorr-dev/labrack/releases?per_page=100"
+        cases = (
+            ("missing", None, 404, "404"),
+            ("server error", b"oops", 500, "HTTP 500"),
+            ("not json", b"<html>", 200, "not JSON"),
+            ("not a list", {}, 200, "expected a list of releases"),
+            ("missing fields", [{"tag_name": "v0.1.0-rc.2", "draft": None}], 200,
+             "lacks tag_name, draft or prerelease"),
+        )
+        for label, body, status, text in cases:
+            with self.subTest(label):
+                if body is None:
+                    self.web.answers.pop(path, None)
+                else:
+                    self.web.put(path, body, status)
+                for flags in (["--check"], []):
+                    self.fails(self.guest.rack("update", *flags), text)
+                self.assertEqual((self.guest.state(), self.guest.bundles(), self.guest.containers()),
+                                 (state, [], containers))
+                self.serves("v1.0.0", "before")
 
     def test_an_engine_that_cannot_be_trusted_or_used(self):
         self.ready()

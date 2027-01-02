@@ -230,9 +230,9 @@ class GuestCase(unittest.TestCase):
     """One guest for each test."""
     maxDiff = None
 
-    def setUp(self):
+    def setUp(self, release="v0.1.0"):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="labrack-gate-"))).resolve()
-        self.guest = Guest(self.root)
+        self.guest = Guest(self.root, release)
         self.web, self.docker = self.guest.web, self.guest.docker
         self.enterContext(patch.multiple(paths, **self.guest.paths()))
         self.guest.ansible.ensure(self.guest.engine)
@@ -241,10 +241,10 @@ class GuestCase(unittest.TestCase):
         self.enterContext(patch.object(os, "sync"))  # it would wait for every disk of this machine
         self.addCleanup(os.umask, os.umask(0o077))
 
-    def start_over(self):
+    def start_over(self, release="v0.1.0"):
         """A new guest, for the next case of a test."""
         self.doCleanups()
-        self.setUp()
+        self.setUp(release)
 
     def command(self, *args, inst=None):
         """Run a command in this process on an instance, whatever it has read already, and let its errors through."""

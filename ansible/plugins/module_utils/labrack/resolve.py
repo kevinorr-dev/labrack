@@ -57,10 +57,11 @@ def newest(tags, source):
     return top[0], sorted(tag for tag in tags if versions.semver(tag) is None)
 
 
-def github_release(web, repository):
+def github_release(web, repository, required=True):
     """The newest stable release of owner/name: its tag, every listing of it, and the ignored tags.
 
-    A release is listed twice when the list moves while its pages are read.
+    When required is false and no stable release exists, returns (None, [], ignored). A release is listed twice when
+    the list moves while its pages are read.
     """
     source = f"GitHub releases of {repository}"
     url = f"{GITHUB_API}/repos/{repository}/releases?per_page=100"
@@ -84,7 +85,10 @@ def github_release(web, repository):
             if number is not None and tags.setdefault(number, release["tag_name"]) != release["tag_name"]:
                 raise Failure(f"{source} has conflicting metadata: release {number} is listed as {tags[number]} "
                               f"and as {release['tag_name']}")
-    tag, ignored = newest([tag for tag, listings in found.items() if not listings[0]["prerelease"]], source)
+    candidates = [tag for tag, listings in found.items() if not listings[0]["prerelease"]]
+    if not required and not any(versions.is_stable(tag) for tag in candidates):
+        return None, [], sorted(tag for tag in candidates if versions.semver(tag) is None)
+    tag, ignored = newest(candidates, source)
     return tag, found[tag], ignored
 
 
@@ -349,8 +353,10 @@ def _asset(source, listings, name):
 
 
 def engine(web, repository):
-    """The newest production release of Labrack, with the digest its SHA256SUMS gives the archive."""
-    tag, listings, _ = github_release(web, repository)
+    """The newest production release of Labrack, with the digest its SHA256SUMS gives the archive, or None."""
+    tag, listings, _ = github_release(web, repository, required=False)
+    if tag is None:
+        return None
     source, archive = f"release {tag} of {repository}", f"labrack-{tag}.tar.gz"
     try:
         asset, listed = _asset(source, listings, archive), _asset(source, listings, "SHA256SUMS")

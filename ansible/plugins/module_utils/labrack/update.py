@@ -35,6 +35,8 @@ def plan_update(inst, args, log):
     target = {key: current_state[key] for key in ("engine_release", "app_version", "artifacts")}
     if args.app_only:
         lines.append(f"engine: {inst.release} (kept: --app-only)")
+    elif not found.get("engine"):
+        lines.append(f"engine: {inst.release} (kept: no production release)")
     else:
         newest = found["engine"]["release"]
         installed, offered = versions.semver(inst.release), versions.semver(newest)
