@@ -34,9 +34,6 @@ class GitHub:
         """Every release, with drafts when the token may see them."""
         return self._all("releases?per_page=100")
 
-    def latest_release(self):
-        return self._api(f"repos/{self.repository}/releases/latest")
-
     def tags(self):
         return [ref["ref"].removeprefix("refs/tags/") for ref in self._all("git/matching-refs/tags/v")]
 

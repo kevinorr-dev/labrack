@@ -1,23 +1,46 @@
-# Publishes a tested commit as a production release, then deploys the catalog site. Start it on main:
-#   gh workflow run release.yml --ref main -f version=vX.Y.Z -f ref=<commit or release candidate tag>
+# Publishes release candidates on pushes to main, and promotes a candidate to a production release and deploys the
+# catalog site when started by hand on main:
+#   gh workflow run release.yml --ref main
+#   gh workflow run release.yml --ref main -f candidate=v0.1.0-rc.3 -f version=v0.1.0
 name: Release
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
-      version:
-        description: Version of the release, such as v0.1.0
-        required: true
+      candidate:
+        description: "Release candidate tag to promote (default: newest published RC)"
+        required: false
         type: string
-      ref:
-        description: Tested commit (whole ID) or release candidate tag
-        required: true
+      version:
+        description: "Production version, such as v0.1.0 (default: the candidate's version)"
+        required: false
         type: string
 
 permissions: {}
 
 jobs:
-  release:
+  rc:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    # One release at a time, or two would take the same number.
+    concurrency:
+      group: labrack-release
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 release/publish.py rc
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  production:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -29,27 +52,59 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - id: tested
-        run: |
-          ref=$(python3 release/publish.py tested-ref --ref "$REF")
-          printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
-        env:
-          REF: ${{ inputs.ref }}
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ steps.tested.outputs.ref }}
-          path: tested
-          persist-credentials: false
-      - run: python3 release/publish.py production --version "$VERSION" --ref "$REF" --tree tested
+      - id: plan
+        run: python3 release/publish.py plan --candidate "$CANDIDATE" --version "$VERSION" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
           VERSION: ${{ inputs.version }}
-          REF: ${{ inputs.ref }}
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.plan.outputs.candidate }}
+          path: tested
+          persist-credentials: false
+      - run: python3 release/publish.py production --candidate "$CANDIDATE" --version "$VERSION" --tree tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ steps.plan.outputs.candidate }}
+          VERSION: ${{ steps.plan.outputs.version }}
 
+  # A job of its own, so that running it again after a failure deploys the site without publishing a release.
   site:
-    needs: release
+    if: github.event_name == 'workflow_dispatch'
+    needs: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pages: write
       id-token: write
-    uses: ./.github/workflows/site.yml
+    # A deployment replaces the whole site: the one that starts last has to read the releases last.
+    concurrency:
+      group: labrack-pages
+      queue: max
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      # main as it is now, not as it was when this run began, and the tags of the releases
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          python=$(python3 gate/python.py)
+          "$python" site/generate.py "$RUNNER_TEMP/site"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/configure-pages@v6
+      # A run that is tried again still has the artifacts of the earlier attempts.
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/site
+      - id: deploy
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}

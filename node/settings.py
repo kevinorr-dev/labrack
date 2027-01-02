@@ -72,7 +72,7 @@ def _yes(value):
 CHECKS = {"name": _hostname, "target": _target, "instance": _name, "vmid": _number(100, 999999999), "node": _word,
           "storage": _word, "bridge": _word, "vlan": _number(1, 4094), "ip": _address, "restore": str,
           "pve_host": _host, "yes": _yes,
-          "channel": str, "archive": str, "ref": str, "sha256": str}  # bin/labrack has used and checked the last four
+          "archive": str, "ref": str, "sha256": str}  # bin/labrack has used and checked the last three
 
 
 def parse_file(text, path):

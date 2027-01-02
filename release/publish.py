@@ -2,10 +2,12 @@
 """Publish a release of this repository.
 
     release/publish.py rc
-    release/publish.py production --version vX.Y.Z --ref <ref> --tree <checkout of the ref>
+    release/publish.py plan [--candidate <rc-tag>] [--version <vX.Y.Z>]
+    release/publish.py production [--candidate <rc-tag>] [--version <vX.Y.Z>] --tree <checkout of the candidate>
 
-`rc` publishes this checkout's commit as the next release candidate. `production` publishes the commit that is checked
-out in --tree. The archive is built by that tree's own release/archive.py.
+`rc` publishes this checkout's commit as the next release candidate, unless a published RC already exists for it.
+`plan` resolves and validates the candidate RC and production version. `production` publishes the candidate's commit
+checked out in --tree. The archive is built by that tree's own release/archive.py.
 
 A release is made as a draft, gets every asset and is then published, because publishing locks its assets. A run that
 failed before that leaves the draft, which the next run of the same tag takes over.
@@ -14,7 +16,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -24,8 +25,18 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from release import github, tags  # noqa: E402
 
-NOTES = {True: "Release candidate: a testing build of `main`. Don't use it for anything you want to keep.",
-         False: "Production release."}
+
+def notes(repository, tag, prerelease):
+    if not prerelease:
+        return "Production release."
+    url = f"https://github.com/{repository}/releases/download/{tag}/labrack"
+    return (
+        "Release candidate: a testing build of `main`. Don't use it for anything you want to keep.\n\n"
+        "To install an app with this testing build:\n\n"
+        "```bash\n"
+        f'labrack_script=$(curl -fsSL {url}) && bash -c "$labrack_script" labrack up <app>\n'
+        "```"
+    )
 
 
 def build(tree, tag, target):
@@ -63,11 +74,13 @@ def attach(api, draft, assets):
 def publish(api, releases, tag, commit, assets, prerelease):
     """Publish these files as the release of a new tag on a commit."""
     fields = {"tag_name": tag, "target_commitish": commit, "prerelease": prerelease,
-              "name": f"{tag} (testing build)" if prerelease else tag, "body": NOTES[prerelease]}
+              "name": f"{tag} (testing build)" if prerelease else tag,
+              "body": notes(api.repository, tag, prerelease)}
     try:
         draft = next((release for release in releases if release["draft"] and release["tag_name"] == tag), None)
         if draft and (draft["target_commitish"] != commit or draft["prerelease"] != prerelease):
-            raise ValueError(f"draft {tag} already targets {draft['target_commitish']} with different release inputs")
+            raise ValueError(f"draft {tag} already targets {draft['target_commitish']} with different release inputs: "
+                             "run again with the candidate of that commit, or delete the draft")
         if draft is None:
             draft = api.create({**fields, "draft": True})
         attach(api, draft, assets)
@@ -82,31 +95,31 @@ def publish(api, releases, tag, commit, assets, prerelease):
 
 def candidate(api, builder, tree, commit, target):
     releases = api.releases()
+    if tags.rc_for_commit(commit, releases):
+        return None
     reserved = [item["tag_name"] for item in releases if item["draft"]
                 and (item["target_commitish"] != commit or not item["prerelease"])]
-    tag = tags.next_rc(tags.latest_production(api, releases), releases, [*api.tags(), *reserved])
+    tag = tags.next_rc(releases, [*api.tags(), *reserved])
     publish(api, releases, tag, commit, builder(tree, tag, target), prerelease=True)
     return tag
 
 
-def tested_ref(ref):
-    """An exact checkout input. A branch with the same name as an RC tag cannot shadow the tag."""
-    if re.fullmatch(r"[0-9a-fA-F]{40}", ref):
-        return ref.lower()
-    if tags.RC.fullmatch(ref):
-        return f"refs/tags/{ref}"
-    raise ValueError("give the tested commit (whole ID) or release candidate tag as the ref")
+def plan(api, candidate_tag, version, branch):
+    """Validate branch, candidate RC, and production version before checking out or creating anything."""
+    if branch != "refs/heads/main":
+        raise ValueError(f"start this workflow on main, not {branch}: only main can deploy the site")
+    return tags.plan_production(candidate_tag, version, api.releases(), api.tags())
 
 
-def production(api, builder, version, ref, tree, commit, target, branch):
+def production(api, builder, candidate_tag, version, tree, commit, target, branch):
     """`branch` is what the workflow was started on. Only main can deploy the site that has to follow."""
     if branch != "refs/heads/main":
         raise ValueError(f"start this workflow on main, not {branch}: only main can deploy the site")
-    tested_ref(ref)
     releases = api.releases()
-    tags.check_production(version, releases, api.tags())
-    publish(api, releases, version, commit, builder(tree, version, target), prerelease=False)
-    return version
+    chosen, resolved = tags.plan_production(candidate_tag, version, releases, api.tags())
+    target_commit = commit(chosen) if callable(commit) else commit
+    publish(api, releases, resolved, target_commit, builder(tree, resolved, target), prerelease=False)
+    return resolved
 
 
 def resolve(tree, ref):
@@ -114,33 +127,43 @@ def resolve(tree, ref):
                           check=True).stdout.strip()
 
 
+def checked_commit(tree, candidate_tag):
+    commit = resolve(tree, "HEAD")
+    if resolve(tree, f"refs/tags/{candidate_tag}") != commit:
+        raise ValueError("the tested checkout is at a different commit from the candidate tag")
+    return commit
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     kinds = parser.add_subparsers(dest="kind", required=True)
     kinds.add_parser("rc")
-    checkout = kinds.add_parser("tested-ref")
-    checkout.add_argument("--ref", required=True)
+    planner = kinds.add_parser("plan")
+    planner.add_argument("--candidate", default="")
+    planner.add_argument("--version", default="")
     full = kinds.add_parser("production")
-    full.add_argument("--version", required=True)
-    full.add_argument("--ref", required=True)
+    full.add_argument("--candidate", default="")
+    full.add_argument("--version", default="")
     full.add_argument("--tree", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.kind == "tested-ref":
-            print(tested_ref(args.ref))
-            return
         api = github.GitHub(json.loads((ROOT / "ansible/engine.json").read_text())["repository"])
+        branch = os.environ.get("GITHUB_REF", "")
+        if args.kind == "plan":
+            chosen, resolved = plan(api, args.candidate, args.version, branch)
+            print(f"candidate={chosen}")
+            print(f"version={resolved}")
+            return
         with tempfile.TemporaryDirectory() as target:
             if args.kind == "rc":
                 tag = candidate(api, build, ROOT, resolve(ROOT, "HEAD"), Path(target))
+                if tag is None:
+                    print("already published")
+                    return
             else:
                 tree = args.tree.resolve()
-                ref = tested_ref(args.ref)
-                commit = resolve(tree, "HEAD")
-                if resolve(tree, ref) != commit:
-                    raise ValueError("the tested checkout is at a different commit from the requested ref")
-                tag = production(api, build, args.version, args.ref, tree, commit, Path(target),
-                                 os.environ.get("GITHUB_REF", ""))
+                tag = production(api, build, args.candidate, args.version, tree,
+                                 lambda chosen: checked_commit(tree, chosen), Path(target), branch)
     except (ValueError, OSError, github.Failure, subprocess.CalledProcessError) as problem:
         sys.exit(f"publish.py: {problem}")
     print(f"published {tag}")

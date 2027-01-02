@@ -34,4 +34,5 @@ class Settings(unittest.TestCase):
             with self.subTest(name, value=value), self.assertRaisesRegex(Failure, f"^--{name.replace('_', '-')}"):
                 self.resolve({name: value})
         self.assertRaisesRegex(Failure, "line 1", self.resolve, file="LABRACK_STROAGE=x")
+        self.assertRaisesRegex(Failure, "line 1", self.resolve, file="LABRACK_CHANNEL=stable")
         self.assertRaisesRegex(Failure, "LABRACK_VMID in labrack.env", self.resolve, file="LABRACK_VMID=x")

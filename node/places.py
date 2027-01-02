@@ -65,7 +65,7 @@ class Ended(Failure):
         self.code = code
 
 
-CALLERS = ("command", "app", "pve_host", "archive", "ref", "sha256", "channel", "yes", "output", "prompt", "no_backup",
+CALLERS = ("command", "app", "pve_host", "archive", "ref", "sha256", "yes", "output", "prompt", "no_backup",
            "work", "job")
 
 

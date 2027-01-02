@@ -6,15 +6,12 @@ from release.github import Failure
 
 
 class GitHub:
-    def __init__(self):
+    def __init__(self, repository="kevinorr-dev/labrack"):
+        self.repository = repository
         self.made, self.git_tags, self.fails, self.number = [], {}, {}, 0
 
     def releases(self):
         return copy.deepcopy(self.made)
-
-    def latest_release(self):
-        self._fail("latest")
-        return next(item for item in reversed(self.releases()) if item.get("make_latest") == "true")
 
     def tags(self):
         return list(self.git_tags)
@@ -62,7 +59,7 @@ class GitHub:
         found["assets"].append(asset)
         return copy.deepcopy(asset)
 
-    def published(self, tag, prerelease=False):
+    def published(self, tag, prerelease=False, commit="0" * 40):
         """A release that was there before the test."""
-        self.update(self.create({"tag_name": tag, "target_commitish": "0" * 40, "draft": True,
+        self.update(self.create({"tag_name": tag, "target_commitish": commit, "draft": True,
                                  "prerelease": prerelease}), {"draft": False})

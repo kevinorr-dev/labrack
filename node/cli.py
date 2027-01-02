@@ -17,7 +17,7 @@ HELP = {
     "instance": "instance name (default: default)", "pve-host": "do it on this Proxmox node, over SSH",
     "archive": "use this release archive, checked against --sha256 or the SHA256SUMS beside it",
     "ref": "use this commit of the repository, whose archive has the digest --sha256",
-    "sha256": "the SHA-256 digest that the archive must have", "channel": "use the newest release of stable or rc",
+    "sha256": "the SHA-256 digest that the archive must have",
     "name": "the guest's hostname (default: the app)", "target": "what to create (default: docker-lxc)",
     "storage": "storage for the guest's disk (default: the only one that takes containers)",
     "bridge": "network bridge (default: vmbr0)", "vlan": "VLAN tag",
@@ -37,7 +37,7 @@ def arguments():
         command = commands.add_parser(name, help=text, description=text, allow_abbrev=False)
         command.add_argument("app", nargs="?", help="app ID" + ("" if name == "up" else
                                                                 "; not needed when the guest has one instance"))
-        for option in ("vmid", "instance", "node", "pve-host", *options, "archive", "ref", "sha256", "channel"):
+        for option in ("vmid", "instance", "node", "pve-host", *options, "archive", "ref", "sha256"):
             command.add_argument(f"--{option}", help=HELP[option])
         command.add_argument("--yes", action="store_const", const="1", help="answer yes to every question")
         return command
