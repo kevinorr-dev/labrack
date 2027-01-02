@@ -6,14 +6,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
 from node import archive, ssh
 
 ROOT = Path(__file__).resolve().parents[2]
-TAG = "v0.1.0-rc.1"
+TAG = "v0.10.0"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 NAME = f"labrack-{TAG}.tar.gz"
 PROGRAMS = {
@@ -78,7 +80,7 @@ class Bootstrap(unittest.TestCase):
         self.reaches_the_node(LABRACK_ARCHIVE=str(self.archive))
         settings = self.dir / ".config/labrack/labrack.env"
         settings.parent.mkdir(parents=True)
-        settings.write_text(f"LABRACK_CHANNEL=rc\nexport LABRACK_ARCHIVE='{self.archive}'\n")
+        settings.write_text(f"LABRACK_REF={COMMIT}\nexport LABRACK_ARCHIVE='{self.archive}'\n")
         self.refuses("give one of")
         settings.write_text(f"export LABRACK_ARCHIVE='{self.archive}'\n")
         self.reaches_the_node()
@@ -96,19 +98,66 @@ class Bootstrap(unittest.TestCase):
         self.refuses("nothing was changed", "--archive", self.archive, made=1)
 
     def test_a_release(self):
-        """The script that a release brings downloads that release."""
-        site = {"LABRACK_GITHUB": f"file://{self.dir}", "LABRACK_SITE": f"file://{self.dir}"}
+        """A stamped script downloads its own release; an unstamped one picks the newest production release."""
+        pages = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                status, headers, body = pages[self.path]
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        api = f"http://127.0.0.1:{server.server_port}"
+        site = {"LABRACK_GITHUB": f"file://{self.dir}", "LABRACK_GITHUB_API": api}
+
         downloads = self.dir / "kevinorr-dev/labrack/releases/download"
         downloads.mkdir(parents=True)
         self.archive.parent.rename(downloads / TAG)
-        self.reaches_the_node(script=downloads / TAG / "labrack", **site)
-        (self.dir / "channels").mkdir()
-        for name, tag in (("rc", TAG), ("stable", None)):
-            (self.dir / f"channels/{name}.json").write_text(json.dumps({"tag": tag}))
-        self.reaches_the_node("--channel", "rc", **site)
-        self.refuses("stable has no release yet", made=1, **site)
+        # Stamped script uses its stamp without calling the API
+        self.reaches_the_node(script=downloads / TAG / "labrack", LABRACK_GITHUB=f"file://{self.dir}",
+                              LABRACK_GITHUB_API="http://127.0.0.1:1")
+
+        # Unstamped script picks the highest SemVer production release across pages, ignoring RCs and drafts
+        p1 = "/repos/kevinorr-dev/labrack/releases?per_page=100"
+        p2 = "/repos/kevinorr-dev/labrack/releases?per_page=100&page=2"
+        pages[p1] = (200, {"Link": f'<{api}{p2}>; rel="next"'}, json.dumps([
+            {"tag_name": "v0.11.0-rc.1", "draft": False, "prerelease": True},
+            {"tag_name": "v0.12.0", "draft": True, "prerelease": False},
+            {"tag_name": "v0.9.0", "draft": False, "prerelease": False},
+        ]).encode())
+        pages[p2] = (200, {}, json.dumps([
+            {"tag_name": TAG, "draft": False, "prerelease": False},
+        ]).encode())
+        self.reaches_the_node(**site)
+
+        # No production release exists: says so and creates nothing
+        pages[p1] = (200, {}, json.dumps([
+            {"tag_name": "v0.1.0-rc.1", "draft": False, "prerelease": True},
+            {"tag_name": "v0.1.0", "draft": True, "prerelease": False},
+        ]).encode())
+        self.refuses("no production release", made=0, **site)
+
+        # GitHub can't be read (HTTP error, bad JSON, or unreachable): says so and creates nothing
+        pages[p1] = (500, {}, b"boom")
+        self.refuses("cannot read GitHub releases", made=0, **site)
+        pages[p1] = (200, {}, b"not json")
+        self.refuses("cannot read GitHub releases", made=0, **site)
+        self.refuses("cannot read GitHub releases", made=0, LABRACK_GITHUB=f"file://{self.dir}",
+                     LABRACK_GITHUB_API="http://127.0.0.1:1")
+
+        # Tampered SHA256SUMS refuses before running node/
+        pages[p1] = (200, {}, json.dumps([{"tag_name": TAG, "draft": False, "prerelease": False}]).encode())
         (downloads / TAG / "SHA256SUMS").write_text(f"{'0' * 64}  {NAME}\n")
-        self.refuses("nothing was changed", "--channel", "rc", made=1, **site)
+        self.refuses("nothing was changed", made=1, **site)
 
     def test_a_commit(self):
         """GitHub's archive of a commit has a directory around everything, and no stamp."""

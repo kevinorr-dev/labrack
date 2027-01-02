@@ -6,13 +6,13 @@
 #   labrack up --help                           every option
 #
 # This only gets a release archive, checks its SHA-256 and starts the Python in its node/. The archive is the one of
-# --archive <file>, --ref <commit> --sha256 <digest>, --channel <stable|rc>, or the release this script belongs to. It
-# also runs without a file of its own, as `bash -c "$(curl -fsSL <address>)" labrack up mailpit`.
+# --archive <file>, --ref <commit> --sha256 <digest>, the release this script belongs to, or the newest production
+# release on GitHub. It also runs without a file of its own, as `bash -c "$(curl -fsSL <address>)" labrack up mailpit`.
 set -euo pipefail
 
 LABRACK_RELEASE="${LABRACK_RELEASE:-}"
 GITHUB="${LABRACK_GITHUB:-https://github.com}/kevinorr-dev/labrack"
-SITE="${LABRACK_SITE:-https://kevinorr-dev.github.io/labrack}"
+GITHUB_API="${LABRACK_GITHUB_API:-https://api.github.com}"
 
 fail() { printf 'labrack: %s\n' "$*" >&2; exit 1; }
 
@@ -50,8 +50,60 @@ listed() {
 
 download() { curl -fsSL --retry 3 --connect-timeout 20 -o "$2" "$1" || fail "$1 can't be downloaded"; }
 
+# The highest SemVer published production release on GitHub, without a token.
+newest_release() {
+  python3 -I - "$GITHUB_API/repos/kevinorr-dev/labrack/releases?per_page=100" <<'PY'
+import http.client
+import json
+import re
+import sys
+import urllib.error
+import urllib.request
+from urllib.parse import urljoin, urlsplit
+
+VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+url = sys.argv[1]
+host = urlsplit(url)[:2]
+best = None
+for _ in range(100):
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "labrack"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            releases = json.loads(resp.read())
+            link = resp.headers.get("Link") or ""
+    except urllib.error.HTTPError as err:
+        sys.exit(f"labrack: cannot read GitHub releases: {url}: HTTP {err.code} {err.reason}")
+    except (OSError, ValueError, http.client.HTTPException) as err:
+        sys.exit(f"labrack: cannot read GitHub releases: {url}: {err}")
+    if not isinstance(releases, list):
+        sys.exit(f"labrack: cannot read GitHub releases: {url}: expected a list of releases")
+    for item in releases:
+        if (not isinstance(item, dict) or not isinstance(item.get("tag_name"), str)
+                or not isinstance(item.get("draft"), bool) or not isinstance(item.get("prerelease"), bool)):
+            sys.exit(f"labrack: cannot read GitHub releases: {url}: a release lacks tag_name, draft or prerelease")
+        if item["draft"] or item["prerelease"]:
+            continue
+        match = VERSION.fullmatch(item["tag_name"])
+        if match:
+            key = tuple(int(part) for part in match.groups())
+            if best is None or key > best[0]:
+                best = (key, item["tag_name"])
+    nxt = re.search(r'<([^>]+)>\s*;[^,]*\brel=(?:"next"|next\b)', link)
+    if not nxt:
+        break
+    url = urljoin(url, nxt[1])
+    if urlsplit(url)[:2] != host:
+        sys.exit(f"labrack: cannot read GitHub releases: the release list continues on another host: {url}")
+else:
+    sys.exit("labrack: cannot read GitHub releases: the release list has more than 100 pages")
+if best is None:
+    sys.exit("labrack: no production release exists yet")
+print(best[1])
+PY
+}
+
 main() {
-  local archive='' ref='' channel='' sha256='' tag='' name='' work='' found='' tree=''
+  local archive='' ref='' sha256='' tag='' name='' work='' found='' tree=''
   command -v python3 >/dev/null || fail "python3 is needed"
   if command -v pvesh >/dev/null; then settings=/etc/labrack/labrack.env
   else settings=${HOME:?}/.config/labrack/labrack.env; fi
@@ -60,19 +112,17 @@ main() {
   # One assignment on each line: only then does a failure in it end the script.
   archive=$(flag archive "$@")
   ref=$(flag ref "$@")
-  channel=$(flag channel "$@")
   sha256=$(flag sha256 "$@")
-  if [ -z "$archive$ref$channel" ]; then
-    archive=${LABRACK_ARCHIVE:-} ref=${LABRACK_REF:-} channel=${LABRACK_CHANNEL:-} sha256=${sha256:-${LABRACK_SHA256:-}}
+  if [ -z "$archive$ref" ]; then
+    archive=${LABRACK_ARCHIVE:-} ref=${LABRACK_REF:-} sha256=${sha256:-${LABRACK_SHA256:-}}
   fi
-  if [ -z "$archive$ref$channel" ]; then
-    archive=$(from_file ARCHIVE) ref=$(from_file REF) channel=$(from_file CHANNEL)
+  if [ -z "$archive$ref" ]; then
+    archive=$(from_file ARCHIVE) ref=$(from_file REF)
     sha256=${sha256:-$(from_file SHA256)}
   fi
-  case "${archive:+a}${ref:+r}${channel:+c}" in
-    ''|a|r|c) ;;
-    *) fail "give one of --archive, --ref and --channel" ;;
-  esac
+  if [ -n "$archive" ] && [ -n "$ref" ]; then
+    fail "give one of --archive and --ref"
+  fi
   [ -z "$sha256" ] || [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || fail "--sha256 is not a SHA-256 digest"
 
   if [ -n "$archive" ]; then
@@ -84,6 +134,13 @@ main() {
   elif [ -n "$ref" ]; then
     [[ $ref =~ ^[0-9a-f]{40}$ ]] || fail "--ref takes a whole commit ID"
     [ -n "$sha256" ] || fail "--ref needs the --sha256 of that commit's archive"
+  else
+    if [ -n "$LABRACK_RELEASE" ]; then
+      tag=$LABRACK_RELEASE
+    else
+      tag=$(newest_release)
+    fi
+    [[ $tag =~ ^v[0-9A-Za-z.-]+$ ]] || fail "$tag is not a release"
   fi
 
   work=$(mktemp -d /tmp/labrack.XXXXXXXXXX)
@@ -98,17 +155,6 @@ main() {
   elif [ -n "$ref" ]; then
     download "$GITHUB/archive/$ref.tar.gz" "$work/archive"
   else
-    if [ -n "$channel" ] || [ -z "$LABRACK_RELEASE" ]; then
-      channel=${channel:-stable}
-      [[ $channel =~ ^(stable|rc)$ ]] || fail "--channel is stable or rc"
-      download "$SITE/channels/$channel.json" "$work/channel"
-      tag=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["tag"] or "")' "$work/channel") \
-        || fail "$SITE/channels/$channel.json is not a channel"
-      [ -n "$tag" ] || fail "channel $channel has no release yet"
-    else
-      tag=$LABRACK_RELEASE
-    fi
-    [[ $tag =~ ^v[0-9A-Za-z.-]+$ ]] || fail "$tag is not a release"
     name=labrack-$tag.tar.gz
     download "$GITHUB/releases/download/$tag/$name" "$work/$name"
     download "$GITHUB/releases/download/$tag/SHA256SUMS" "$work/SHA256SUMS"
