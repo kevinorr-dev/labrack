@@ -422,6 +422,33 @@ class Resolve(unittest.TestCase):
             with self.assertRaisesRegex(Failure, text):
                 resolve.engine(self.web, "kevinorr-dev/labrack")
 
+    def test_engine_with_no_production_release(self):
+        repository = "kevinorr-dev/labrack"
+        for listed in ([], [{"tag_name": "v0.1.0-rc.1", "prerelease": True},
+                            {"tag_name": "v0.1.0-rc.2", "prerelease": True}],
+                       [{"tag_name": "v0.1.0", "draft": True}],
+                       ["v0.1.0-rc.1", "nightly"]):
+            with self.subTest(listed=listed):
+                self.web.releases(repository, listed)
+                self.assertIsNone(resolve.engine(self.web, repository))
+        # An unreadable or malformed list is still a failure, even with no production release.
+        path = f"/repos/{repository}/releases?per_page=100"
+        self.web.answers.pop(path, None)
+        with self.assertRaisesRegex(Failure, "404"):
+            resolve.engine(self.web, repository)
+        for body, status, text in ((b"oops", 500, "HTTP 500"), (b"<html>", 200, "not JSON"),
+                                   ({}, 200, "expected a list of releases"),
+                                   ([{"tag_name": "v0.1.0-rc.1", "draft": None}], 200,
+                                    "lacks tag_name, draft or prerelease")):
+            with self.subTest(body=body, status=status):
+                self.web.put(path, body, status)
+                with self.assertRaisesRegex(Failure, text):
+                    resolve.engine(self.web, repository)
+        self.web.releases(repository, [{"tag_name": "v0.1.0-rc.1", "id": 1, "prerelease": True}],
+                          [{"tag_name": "v0.1.0-rc.2", "id": 1, "prerelease": True}])
+        with self.assertRaisesRegex(Failure, "conflicting metadata: release 1 is listed as"):
+            resolve.engine(self.web, repository)
+
     def test_sums_that_are_not_what_github_says(self):
         repository, release = "kevinorr-dev/labrack", self.web.engine("v0.2.0", {})
         right = "sha256:" + hashlib.sha256(self.web.answers["/v0.2.0/SHA256SUMS"][2]).hexdigest()

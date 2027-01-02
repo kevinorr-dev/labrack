@@ -37,6 +37,7 @@ class Playbooks(unittest.TestCase):
             for install in installs:
                 install.result()
             cls.guest.publish("v2.0.0", "v1.0.0")
+            cls.guest.upstream.releases("kevinorr-dev/labrack", [{"tag_name": "v0.1.0-rc.1", "prerelease": True}])
             for story in [pool.submit(story) for story in (cls.update, cls.undo, cls.move)]:
                 story.result()
 
@@ -48,7 +49,7 @@ class Playbooks(unittest.TestCase):
     @classmethod
     def update(cls):
         cls.guest.send("before", "updated")
-        cls.rack("update", "updated", "--app-only")
+        cls.rack("update", "updated")
         cls.seen["updated"] = cls.guest.app("updated", harness.PASSWORD)
         with open("/dev/full", "w") as full:
             cls.rack("remove", "updated", stdout=full)
@@ -98,6 +99,7 @@ class Playbooks(unittest.TestCase):
 
     def test_update(self):
         output = self.ok("update updated")
+        self.assertIn("kept: no production release", output)
         at = [output.index(stage) for stage in STAGES]
         self.assertEqual(at, sorted(at))
         self.assertEqual(self.seen["updated"], {"version": "v2.0.0", "label": "{{ 1 + 1 }} $HOME é",
