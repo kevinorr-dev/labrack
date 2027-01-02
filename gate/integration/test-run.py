@@ -20,10 +20,10 @@ class Run(unittest.TestCase):
             (gate / "proofs/active").touch()
             shutil.copy(RUN, gate)
             (gate / tier / "test-it.py").write_text(
-                "import os, socket, subprocess, unittest\n"
+                "import os, socket, subprocess, sys, unittest\n"
                 f"class It(unittest.TestCase):\n    def test_it(self):\n        {body}\n")
             return subprocess.run([sys.executable, str(gate / "run.py")], capture_output=True, text=True,
-                                  env={**os.environ, "LABRACK_LAB_DIR": "/private"})
+                                  input="typed\n", env={**os.environ, "LABRACK_LAB_DIR": "/private"})
 
     def test_exit_status_says_whether_tests_passed(self):
         self.assertEqual(self.gate("pass").returncode, 0)
@@ -43,4 +43,8 @@ class Run(unittest.TestCase):
 
     def test_no_test_is_told_where_the_lab_is(self):
         done = self.gate("self.assertNotIn('LABRACK_LAB_DIR', os.environ)", "integration")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_no_test_reads_what_is_typed(self):
+        done = self.gate("self.assertEqual(sys.stdin.read(), '')")
         self.assertEqual(done.returncode, 0, done.stderr)

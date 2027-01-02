@@ -6,6 +6,7 @@
 
 Unit files share one process, in which starting a program or using the network fails the run, even when the code under
 test catches the error. Every other file gets a process of its own. No test sees the private lab's variables.
+Standard input is empty, so a test that asks a question can't wait for an answer in a terminal.
 """
 import argparse
 import importlib.util
@@ -90,7 +91,7 @@ def run_apart(title, files, pattern, guarded=False):
                *(["-k", pattern] if pattern else []), *map(str, files)]
     env = {name: value for name, value in os.environ.items() if name not in PRIVATE}
     started = time.monotonic()
-    passed = subprocess.run(command, env=env).returncode == 0
+    passed = subprocess.run(command, env=env, stdin=subprocess.DEVNULL).returncode == 0
     print(f"-- {title}: {'passed' if passed else 'FAILED'} in {time.monotonic() - started:.1f}s", flush=True)
     return passed
 
